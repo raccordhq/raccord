@@ -1,0 +1,26 @@
+{
+  "family": "wan2.x",
+  "template_version": 1,
+  "capabilities": {
+    "reference_budget": 4,
+    "supports_i2v": true,
+    "max_frames": 81,
+    "native_res": [832, 480]
+  },
+  "sampler": {
+    "steps": 30,
+    "cfg": 6.0,
+    "sampler_name": "unipc",
+    "scheduler": "simple",
+    "width": 832,
+    "height": 480,
+    "frames": 81
+  },
+  "negative_block": "blurry, deformed, warped face, inconsistent identity, extra limbs, flicker, watermark, text overlay",
+  "thresholds": {
+    "identity": 0.62,
+    "appearance": 0.55,
+    "color": 0.8,
+    "style": 0.5
+  }
+}

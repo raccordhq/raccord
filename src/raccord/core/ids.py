@@ -17,6 +17,7 @@ pinned by the immutable event log — identical logs always hash identically.
 
 import os
 import time
+from dataclasses import dataclass
 
 from raccord.core.hashing import sha256_hex
 
@@ -26,6 +27,16 @@ _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 def content_id(data: bytes) -> str:
     """Content-hash id (hex sha256) for content-addressed bytes."""
     return sha256_hex(data)
+
+
+@dataclass(frozen=True, slots=True)
+class BlobRef:
+    """Reference to an immutable content-addressed blob, by hex sha256."""
+
+    sha256: str
+
+    def __str__(self) -> str:
+        return self.sha256
 
 
 def new_ulid(*, timestamp_ms: int | None = None, entropy: bytes | None = None) -> str:

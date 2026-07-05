@@ -8,8 +8,10 @@ or a reference pack marks the affected states stale, ``compute_embeddings``
 rebuilds and clears.
 """
 
+import json
+import re
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +25,7 @@ from raccord.core.errors import (
     DuplicateError,
     EmptyReferencePackError,
     EntityNotFoundError,
+    NotFoundError,
     RaccordError,
     RuleNotFoundError,
     StateNotFoundError,
@@ -46,9 +49,36 @@ from raccord.world.events import (
     WorldEvent,
 )
 from raccord.world.ports import EMBEDDING_KINDS, Embedder, EmbeddingKind
+from raccord.world.shots import Framing, Motion, Shot
 from raccord.world.view import World, WorldVersion, payload_of
 
 DEFAULT_STATE_NAME = "default"
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+@dataclass(frozen=True, slots=True)
+class TakeRecord:
+    """An immutable render attempt as stored: manifest + output blob (I3)."""
+
+    take_id: str
+    shot_id: str
+    manifest: dict[str, JsonValue]
+    output_blob: BlobRef
+
+
+@dataclass(frozen=True, slots=True)
+class RegistryRow:
+    """One pinned model in the registry (weights identified by content hash)."""
+
+    model_id: str
+    family: str
+    role: str
+    name: str
+    content_hash: str
+    entity_id: str | None
+    weight: float
+    capabilities: dict[str, JsonValue]
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -390,6 +420,178 @@ class WorldStore:
                     "vector = excluded.vector, model_id = excluded.model_id, stale = 0",
                     (state_id, kind, vector.tobytes(), embedder.model_id),
                 )
+
+    # -- script: shots -------------------------------------------------------
+
+    def add_shot(
+        self,
+        story_pos: StoryPos | str,
+        entities: Sequence[str],
+        framing: Framing,
+        motion: Motion | None = None,
+        parent_shot: str | None = None,
+    ) -> str:
+        """Add a shot (intent only, never prompt text — I6); returns its id.
+
+        Raises:
+            EntityNotFoundError: If any referenced entity does not exist.
+            NotFoundError: If ``parent_shot`` does not exist.
+            DuplicateError: If an entity appears twice on the shot.
+        """
+        pos = StoryPos.parse(story_pos) if isinstance(story_pos, str) else story_pos
+        if len(set(entities)) != len(entities):
+            raise DuplicateError(f"duplicate entity ids on shot: {list(entities)!r}")
+        for entity_id in entities:
+            self._entity_row(entity_id)
+        if parent_shot is not None:
+            self.shot(parent_shot)
+        shot_id = self._new_id()
+        expected = canonical_json(list(entities)).decode("utf-8")
+        motion_json = canonical_json((motion or Motion()).model_dump(mode="json")).decode("utf-8")
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO shots (id, story_pos, expected, framing, motion_note, parent_shot) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (shot_id, str(pos), expected, framing, motion_json, parent_shot),
+            )
+        return shot_id
+
+    def shot(self, shot_id: str) -> Shot:
+        """Load a shot by id.
+
+        Raises:
+            NotFoundError: If the shot does not exist.
+        """
+        row = self._conn.execute(
+            "SELECT id, story_pos, expected, framing, motion_note, parent_shot "
+            "FROM shots WHERE id = ?",
+            (shot_id,),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(f"shot {shot_id!r}")
+        return Shot(
+            shot_id=row["id"],
+            story_pos=StoryPos.parse(row["story_pos"]),
+            entities=tuple(json.loads(row["expected"])),
+            framing=row["framing"],
+            motion=Motion.model_validate_json(row["motion_note"]),
+            parent_shot=row["parent_shot"],
+        )
+
+    # -- takes (immutable, I3) -----------------------------------------------
+
+    def record_take(
+        self, shot_id: str, manifest: Mapping[str, JsonValue], video_bytes: bytes
+    ) -> str:
+        """Persist an immutable take: manifest row + content-addressed output.
+
+        There is no update or delete path for takes (I3).
+
+        Raises:
+            NotFoundError: If the shot does not exist.
+        """
+        self.shot(shot_id)
+        output_ref = self._blobs.put(video_bytes)
+        take_id = self._new_id()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO takes (id, shot_id, manifest, output_blob) VALUES (?, ?, ?, ?)",
+                (
+                    take_id,
+                    shot_id,
+                    canonical_json(dict(manifest)).decode("utf-8"),
+                    output_ref.sha256,
+                ),
+            )
+        return take_id
+
+    def take(self, take_id: str) -> TakeRecord:
+        """Load a take by id.
+
+        Raises:
+            NotFoundError: If the take does not exist.
+        """
+        row = self._conn.execute(
+            "SELECT id, shot_id, manifest, output_blob FROM takes WHERE id = ?", (take_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(f"take {take_id!r}")
+        return TakeRecord(
+            take_id=row["id"],
+            shot_id=row["shot_id"],
+            manifest=json.loads(row["manifest"]),
+            output_blob=BlobRef(row["output_blob"]),
+        )
+
+    # -- model registry --------------------------------------------------------
+
+    def register_model(
+        self,
+        family: str,
+        role: str,
+        name: str,
+        content_hash: str,
+        entity_id: str | None = None,
+        weight: float = 1.0,
+        capabilities: Mapping[str, JsonValue] | None = None,
+    ) -> str:
+        """Register a model (checkpoint/vae/text_encoder/lora/embedding).
+
+        Weights are always pinned: ``content_hash`` must be a hex sha256 at
+        registration time, and one (family, role, name, entity binding) can
+        only be registered once — a silent same-name re-registration would
+        make take manifests ambiguous (I2).
+
+        Raises:
+            RaccordError: If ``content_hash`` is not a 64-char hex sha256.
+            DuplicateError: If the same (family, role, name, entity_id) is
+                already registered.
+            EntityNotFoundError: If ``entity_id`` is given but unknown.
+        """
+        if not _SHA256_HEX_RE.match(content_hash):
+            raise RaccordError(
+                f"content_hash must be a hex sha256; got {content_hash!r} for {name!r}"
+            )
+        if entity_id is not None:
+            self._entity_row(entity_id)
+        row = self._conn.execute(
+            "SELECT id FROM model_registry "
+            "WHERE family = ? AND role = ? AND name = ? AND entity_id IS ?",
+            (family, role, name, entity_id),
+        ).fetchone()
+        if row is not None:
+            raise DuplicateError(f"model already registered: {family}/{role}/{name}")
+        model_id = self._new_id()
+        caps = canonical_json(dict(capabilities) if capabilities else {}).decode("utf-8")
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO model_registry "
+                "(id, family, role, content_hash, capabilities, name, entity_id, weight) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (model_id, family, role, content_hash, caps, name, entity_id, weight),
+            )
+        return model_id
+
+    def registry_rows(self, family: str) -> tuple[RegistryRow, ...]:
+        """All registry rows for a model family, in a deterministic order."""
+        rows = self._conn.execute(
+            "SELECT id, family, role, content_hash, capabilities, name, entity_id, weight "
+            "FROM model_registry WHERE family = ? ORDER BY role, name, id",
+            (family,),
+        ).fetchall()
+        return tuple(
+            RegistryRow(
+                model_id=row["id"],
+                family=row["family"],
+                role=row["role"],
+                name=row["name"],
+                content_hash=row["content_hash"],
+                entity_id=row["entity_id"],
+                weight=row["weight"],
+                capabilities=json.loads(row["capabilities"]),
+            )
+            for row in rows
+        )
 
     # -- internals -----------------------------------------------------------
 

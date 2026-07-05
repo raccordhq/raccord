@@ -5,7 +5,14 @@ Imports: core.
 """
 
 from raccord.world.blobstore import BlobRef, BlobStore
-from raccord.world.store import DEFAULT_STATE_NAME, EmbeddingRow, WorldStore
+from raccord.world.shots import Framing, Motion, Shot
+from raccord.world.store import (
+    DEFAULT_STATE_NAME,
+    EmbeddingRow,
+    RegistryRow,
+    TakeRecord,
+    WorldStore,
+)
 from raccord.world.view import (
     EntitySnapshot,
     ReferenceSnapshot,
@@ -22,9 +29,14 @@ __all__ = [
     "BlobStore",
     "EmbeddingRow",
     "EntitySnapshot",
+    "Framing",
+    "Motion",
     "ReferenceSnapshot",
+    "RegistryRow",
     "RuleSnapshot",
+    "Shot",
     "StateSnapshot",
+    "TakeRecord",
     "World",
     "WorldSnapshot",
     "WorldStore",

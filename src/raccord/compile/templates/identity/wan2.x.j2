@@ -1,0 +1,9 @@
+{%- if kind == "character" -%}
+{{ name }} ({{ state_name }}): character; hair {{ d.hair.color_hex }}, {{ d.hair.length }}, {{ d.hair.style }}; eyes {{ d.eyes }}; build {{ d.build }}; age {{ d.age_band }}; skin {{ d.skin_tone }}{% if d.distinguishing_marks %}; marks: {{ d.distinguishing_marks | join(", ") }}{% endif %}
+{%- elif kind == "prop" -%}
+{{ name }}: prop; category {{ d.category }}; materials {{ d.materials | join(", ") }}; color {{ d.color_hex }}{% if d.distinguishing %}; details: {{ d.distinguishing | join(", ") }}{% endif %}
+{%- elif kind == "location" -%}
+{{ name }}: location; palette {{ d.palette | join(", ") }}; lighting {{ d.lighting_default }}
+{%- elif kind == "style" -%}
+visual style {{ name }}: {{ d.medium }}; palette {{ d.palette | join(", ") }}; grain {{ d.grain }}; lens language {{ d.lens_language }}
+{%- endif -%}

@@ -60,9 +60,11 @@ CREATE TABLE scenes (
 CREATE TABLE shots (
     id          TEXT PRIMARY KEY,
     story_pos   TEXT NOT NULL,
-    expected    TEXT NOT NULL,  -- JSON: [{"entity_id": ..., "state_id": ...}]
+    -- canonical JSON: ["entity_id", ...]. States are NEVER pinned here:
+    -- they resolve as-of story_pos at compile time (I4, two clocks).
+    expected    TEXT NOT NULL,
     framing     TEXT NOT NULL CHECK (framing IN ('close', 'medium', 'wide')),
-    motion_note TEXT NOT NULL DEFAULT '',
+    motion_note TEXT NOT NULL DEFAULT '',  -- canonical JSON of the Motion vocabulary (I6)
     parent_shot TEXT REFERENCES shots(id)
 );
 

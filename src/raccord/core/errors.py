@@ -51,3 +51,11 @@ class SchemaVersionError(RaccordError):
 
 class MigrationError(RaccordError):
     """A schema migration step failed and was rolled back."""
+
+
+class MissingModelError(RaccordError):
+    """A required model is not pinned (by content hash) in the model registry."""
+
+
+class UnknownModelFamilyError(RaccordError):
+    """No defaults/template exist for the requested model family."""

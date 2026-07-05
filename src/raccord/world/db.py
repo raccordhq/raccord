@@ -64,8 +64,13 @@ def migrate(conn: sqlite3.Connection) -> None:
 
 
 def _migrations() -> list[str]:
-    schema_v1 = (resources.files("raccord.world") / "schema.sql").read_text(encoding="utf-8")
-    return [schema_v1]
+    def read(name: str) -> str:
+        return (resources.files("raccord.world") / name).read_text(encoding="utf-8")
+
+    return [read("schema.sql"), read("schema_v2.sql")]
+
+
+LATEST_SCHEMA_VERSION = len(_migrations())
 
 
 def _statements(script: str) -> list[str]:

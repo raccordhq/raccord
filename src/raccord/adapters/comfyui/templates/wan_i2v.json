@@ -1,0 +1,15 @@
+{
+  "_meta": {"template_id": "wan_i2v", "version": 2, "family": "wan2.x"},
+  "nodes": {
+    "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "$MODEL_NAME", "weight_hash": "$MODEL_HASH"}},
+    "2": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["1", 1], "text": "$PROMPT"}},
+    "3": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["1", 1], "text": "$NEGATIVE"}},
+    "4": {"class_type": "RaccordLoraStack", "inputs": {"model": ["1", 0], "loras": "$LORAS"}},
+    "5": {"class_type": "RaccordReferencePack", "inputs": {"blob_hashes": "$REFERENCES"}},
+    "10": {"class_type": "RaccordChainImage", "inputs": {"blob_hash": "$CHAIN_IMAGE"}},
+    "6": {"class_type": "WanImageToVideo", "inputs": {"start_image": ["10", 0], "width": "$WIDTH", "height": "$HEIGHT", "length": "$FRAMES", "batch_size": 1}},
+    "7": {"class_type": "KSampler", "inputs": {"model": ["4", 0], "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["6", 0], "seed": "$SEED", "steps": "$STEPS", "cfg": "$CFG", "sampler_name": "$SAMPLER", "scheduler": "$SCHEDULER", "denoise": 1.0}},
+    "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["1", 2]}},
+    "9": {"class_type": "SaveWEBM", "inputs": {"images": ["8", 0], "filename_prefix": "raccord"}}
+  }
+}
