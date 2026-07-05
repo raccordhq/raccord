@@ -67,7 +67,12 @@ def _migrations() -> list[str]:
     def read(name: str) -> str:
         return (resources.files("raccord.world") / name).read_text(encoding="utf-8")
 
-    return [read("schema.sql"), read("schema_v2.sql")]
+    return [
+        read("schema.sql"),
+        read("schema_v2.sql"),
+        read("schema_v3.sql"),
+        read("schema_v4.sql"),
+    ]
 
 
 LATEST_SCHEMA_VERSION = len(_migrations())

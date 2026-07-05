@@ -13,10 +13,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Heavy ML deps (torch, insightface, open_clip, ...) belong here and are only
-# imported inside adapter/check implementation modules behind ports (I5).
-# Populated when the first real adapter/check lands (M2+).
-ml = []
+# Heavy ML deps belong here and are only imported inside adapter/check
+# implementation modules behind ports (I5). Install: uv sync --extra ml
+# (see docs/ml-setup.md). Tests and CI never need these.
+ml = [
+    "insightface>=0.7",
+    "onnxruntime>=1.17",
+    "imageio[ffmpeg]>=2.34",
+]
+
+[project.scripts]
+raccord = "raccord.cli.app:main"
 
 [dependency-groups]
 dev = [
@@ -47,6 +54,12 @@ plugins = ["pydantic.mypy"]
 files = ["src/raccord", "tests"]
 mypy_path = ["src"]
 explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+# [ml]-extra libraries ship no type stubs; impl modules behind ports (I5)
+# are the only importers, so Any leakage stays contained.
+module = ["insightface.*", "imageio.*", "onnxruntime.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

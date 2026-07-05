@@ -53,6 +53,26 @@ def test_record_take_is_immutable_and_content_addressed(store: WorldStore) -> No
     assert not any(n.startswith(("update_take", "delete_take", "remove_take")) for n in public)
 
 
+def test_list_shots_orders_by_story_position(store: WorldStore) -> None:
+    elena = store.create_entity("Elena", character_descriptor())
+    late = store.add_shot("4.2", [elena], "wide")
+    early = store.add_shot("1.1", [elena], "close")
+    middle = store.add_shot("4.1", [elena], "medium")
+    assert [s.shot_id for s in store.list_shots()] == [early, middle, late]
+
+
+def test_takes_for_shot_in_insertion_order(store: WorldStore) -> None:
+    elena = store.create_entity("Elena", character_descriptor())
+    shot_id = store.add_shot("1.1", [elena], "close")
+    other = store.add_shot("1.2", [elena], "close")
+    first = store.record_take(shot_id, {"attempt": 1}, b"video-1")
+    second = store.record_take(shot_id, {"attempt": 2}, b"video-2")
+    store.record_take(other, {}, b"video-3")
+    assert [t.take_id for t in store.takes_for_shot(shot_id)] == [first, second]
+    with pytest.raises(NotFoundError):
+        store.takes_for_shot("missing")
+
+
 def test_record_take_requires_shot(store: WorldStore) -> None:
     with pytest.raises(NotFoundError):
         store.record_take("missing", {}, VIDEO)

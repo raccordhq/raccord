@@ -20,7 +20,10 @@ EXPECTED_TABLES = {
     "shots",
     "takes",
     "verdicts",
+    "verdicts_feedback",
     "model_registry",
+    "jobs",
+    "job_deps",
 }
 
 

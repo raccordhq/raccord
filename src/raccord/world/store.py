@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -65,6 +66,42 @@ class TakeRecord:
     shot_id: str
     manifest: dict[str, JsonValue]
     output_blob: BlobRef
+
+
+VerdictClassification = Literal["pass", "pass_with_warnings", "repairable", "fail"]
+
+VERDICT_CLASSIFICATIONS: tuple[VerdictClassification, ...] = (
+    "pass",
+    "pass_with_warnings",
+    "repairable",
+    "fail",
+)
+
+FeedbackAction = Literal["accept", "reject"]
+
+FEEDBACK_ACTIONS: tuple[FeedbackAction, ...] = ("accept", "reject")
+
+
+@dataclass(frozen=True, slots=True)
+class VerdictRecord:
+    """One immutable linter verdict for a take (re-verification appends)."""
+
+    verdict_id: str
+    take_id: str
+    classification: VerdictClassification
+    scores: dict[str, JsonValue]
+    diagnosis: str
+
+
+@dataclass(frozen=True, slots=True)
+class FeedbackRecord:
+    """One explicit human accept/reject decision against a verdict."""
+
+    feedback_id: str
+    verdict_id: str
+    action: FeedbackAction
+    note: str
+    wallclock: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +207,14 @@ class WorldStore:
         if row is None:
             raise EntityNotFoundError(name)
         return str(row["id"])
+
+    def entity_kind(self, entity_id: str) -> str:
+        """Kind of an entity (kinds are immutable after creation).
+
+        Raises:
+            EntityNotFoundError: If the entity does not exist.
+        """
+        return str(self._entity_row(entity_id)["kind"])
 
     def state_id(self, entity_id: str, state_name: str) -> str:
         """Id of the state named ``state_name`` on ``entity_id``.
@@ -478,6 +523,13 @@ class WorldStore:
             parent_shot=row["parent_shot"],
         )
 
+    def list_shots(self) -> tuple[Shot, ...]:
+        """All shots in story order (ties broken by insertion order)."""
+        rows = self._conn.execute("SELECT id FROM shots ORDER BY rowid").fetchall()
+        shots = [self.shot(row["id"]) for row in rows]
+        shots.sort(key=lambda s: s.story_pos)
+        return tuple(shots)
+
     # -- takes (immutable, I3) -----------------------------------------------
 
     def record_take(
@@ -522,6 +574,164 @@ class WorldStore:
             manifest=json.loads(row["manifest"]),
             output_blob=BlobRef(row["output_blob"]),
         )
+
+    def takes_for_shot(self, shot_id: str) -> tuple[TakeRecord, ...]:
+        """All takes of a shot, oldest first.
+
+        Raises:
+            NotFoundError: If the shot does not exist.
+        """
+        self.shot(shot_id)
+        rows = self._conn.execute(
+            "SELECT id FROM takes WHERE shot_id = ? ORDER BY rowid", (shot_id,)
+        ).fetchall()
+        return tuple(self.take(row["id"]) for row in rows)
+
+    # -- verdicts (append-only, I3; written by the M3 linter) ------------------
+
+    def record_verdict(
+        self,
+        take_id: str,
+        classification: VerdictClassification,
+        scores: Mapping[str, JsonValue],
+        diagnosis: str = "",
+    ) -> str:
+        """Persist an immutable verdict for a take; returns the verdict id.
+
+        Re-verification appends a new row — there is no update or delete
+        path, mirroring takes (I3). Acceptance stays a separate explicit
+        human action recorded via :meth:`record_verdict_feedback`.
+
+        Args:
+            take_id: The judged take.
+            classification: One of ``pass | pass_with_warnings | repairable
+                | fail``.
+            scores: Per-check scores and drift curves (JSON-serializable).
+            diagnosis: Human-readable fault summary.
+
+        Raises:
+            NotFoundError: If the take does not exist.
+            RaccordError: If ``classification`` is not a known value.
+        """
+        if classification not in VERDICT_CLASSIFICATIONS:
+            raise RaccordError(
+                f"unknown verdict classification {classification!r}; "
+                f"expected one of {list(VERDICT_CLASSIFICATIONS)}"
+            )
+        self.take(take_id)
+        verdict_id = self._new_id()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO verdicts (id, take_id, classification, scores, diagnosis) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    verdict_id,
+                    take_id,
+                    classification,
+                    canonical_json(dict(scores)).decode("utf-8"),
+                    diagnosis,
+                ),
+            )
+        return verdict_id
+
+    def verdicts_for_take(self, take_id: str) -> tuple[VerdictRecord, ...]:
+        """All verdicts recorded for a take, oldest first.
+
+        Raises:
+            NotFoundError: If the take does not exist.
+        """
+        self.take(take_id)
+        rows = self._conn.execute(
+            "SELECT id, take_id, classification, scores, diagnosis "
+            "FROM verdicts WHERE take_id = ? ORDER BY rowid",
+            (take_id,),
+        ).fetchall()
+        return tuple(_verdict_record(row) for row in rows)
+
+    def record_verdict_feedback(
+        self, verdict_id: str, action: FeedbackAction, note: str = ""
+    ) -> str:
+        """Record a human accept/reject decision against a verdict.
+
+        This is the M3 calibration hook: data only. Combined with the
+        verdict's classification, these rows are the accept/override
+        history that M5 calibrates thresholds from.
+
+        Raises:
+            NotFoundError: If the verdict does not exist.
+            RaccordError: If ``action`` is not a known value.
+        """
+        if action not in FEEDBACK_ACTIONS:
+            raise RaccordError(
+                f"unknown feedback action {action!r}; expected one of {list(FEEDBACK_ACTIONS)}"
+            )
+        self._verdict_row(verdict_id)
+        feedback_id = self._new_id()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO verdicts_feedback (id, verdict_id, action, note, wallclock) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (feedback_id, verdict_id, action, note, self._clock()),
+            )
+        return feedback_id
+
+    def feedback_for_verdict(self, verdict_id: str) -> tuple[FeedbackRecord, ...]:
+        """All human feedback recorded against a verdict, oldest first.
+
+        Raises:
+            NotFoundError: If the verdict does not exist.
+        """
+        self._verdict_row(verdict_id)
+        rows = self._conn.execute(
+            "SELECT id, verdict_id, action, note, wallclock "
+            "FROM verdicts_feedback WHERE verdict_id = ? ORDER BY rowid",
+            (verdict_id,),
+        ).fetchall()
+        return tuple(
+            FeedbackRecord(
+                feedback_id=row["id"],
+                verdict_id=row["verdict_id"],
+                action=row["action"],
+                note=row["note"],
+                wallclock=row["wallclock"],
+            )
+            for row in rows
+        )
+
+    def passing_scene_verdicts(
+        self, scene: int, exclude_shot_id: str | None = None
+    ) -> tuple[VerdictRecord, ...]:
+        """Latest verdicts of sibling takes in a scene that currently pass.
+
+        For every take of every shot whose story position sits in ``scene``
+        (optionally excluding one shot — typically the one being verified),
+        the take's latest verdict is considered; it contributes iff it
+        classifies as ``"pass"``. Feeds the color check's running sibling
+        statistics. Order is deterministic: story position, then shot id,
+        then take insertion order.
+        """
+        rows = self._conn.execute(
+            "SELECT v.id, v.take_id, v.classification, v.scores, v.diagnosis, "
+            "       s.id AS shot_id, s.story_pos, t.rowid AS take_row "
+            "FROM verdicts v "
+            "JOIN takes t ON t.id = v.take_id "
+            "JOIN shots s ON s.id = t.shot_id "
+            "ORDER BY v.rowid",
+        ).fetchall()
+        latest: dict[str, sqlite3.Row] = {}
+        for row in rows:  # ordered by verdict insertion → last write wins
+            latest[row["take_id"]] = row
+        picked = [
+            row
+            for row in latest.values()
+            if row["classification"] == "pass"
+            and StoryPos.parse(row["story_pos"]).scene == scene
+            and (exclude_shot_id is None or row["shot_id"] != exclude_shot_id)
+        ]
+        picked.sort(
+            key=lambda row: (StoryPos.parse(row["story_pos"]), row["shot_id"], row["take_row"])
+        )
+        return tuple(_verdict_record(row) for row in picked)
 
     # -- model registry --------------------------------------------------------
 
@@ -610,6 +820,12 @@ class WorldStore:
             raise EntityNotFoundError(entity_id)
         return row  # type: ignore[no-any-return]
 
+    def _verdict_row(self, verdict_id: str) -> sqlite3.Row:
+        row = self._conn.execute("SELECT id FROM verdicts WHERE id = ?", (verdict_id,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"verdict {verdict_id!r}")
+        return row  # type: ignore[no-any-return]
+
     def _state_row(self, state_id: str) -> sqlite3.Row:
         row = self._conn.execute(
             "SELECT id, entity_id, name FROM entity_states WHERE id = ?", (state_id,)
@@ -624,6 +840,16 @@ class WorldStore:
         if row["entity_id"] != entity_id:
             raise StateNotFoundError(f"state {state_id!r} does not belong to {entity_id!r}")
         return row
+
+
+def _verdict_record(row: sqlite3.Row) -> VerdictRecord:
+    return VerdictRecord(
+        verdict_id=row["id"],
+        take_id=row["take_id"],
+        classification=row["classification"],
+        scores=json.loads(row["scores"]),
+        diagnosis=row["diagnosis"],
+    )
 
 
 def _utc_now() -> str:
