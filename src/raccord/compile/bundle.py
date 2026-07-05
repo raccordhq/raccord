@@ -10,6 +10,7 @@ from raccord.compile.models import (
     ChainFrame,
     ConditioningBundle,
     FamilyDefaults,
+    Hardening,
 )
 from raccord.compile.passes import chain_policy, derive_seed, resolve_adapters, resolve_entities
 from raccord.compile.ports import FrameExtractor, FrameScorer
@@ -37,6 +38,7 @@ def compile_bundle(
     parent_video: bytes | None = None,
     frame_extractor: FrameExtractor | None = None,
     frame_scorer: FrameScorer | None = None,
+    hardening: Hardening | None = None,
 ) -> ConditioningBundle:
     """Compile one shot's conditioning deterministically (I2, I6).
 
@@ -54,14 +56,31 @@ def compile_bundle(
         frame_extractor: Decodes trailing frames; required when chaining.
         frame_scorer: Scores candidate frames; ``None`` → last frame,
             flagged unscored.
+        hardening: Ladder step-2 hint: promote the failing attribute in the
+            subject's identity block and prefer its ``detail`` references.
+            Recorded in the take manifest by the orchestrator so rerender
+            recompiles faithfully (I2).
 
     Raises:
         RaccordError: On story-position mismatch (I4) or incomplete
             chaining inputs.
     """
     resolved = resolve_entities(shot, world)
-    identity_blocks = tuple(build_identity_block(item, defaults.family) for item in resolved)
-    references = select_references(resolved, shot.framing, profile)
+    identity_blocks = tuple(
+        build_identity_block(
+            item,
+            defaults.family,
+            promote=(
+                hardening.attribute
+                if hardening is not None
+                and item.entity.entity_id == hardening.entity_id
+                and item.state.state_id == hardening.state_id
+                else None
+            ),
+        )
+        for item in resolved
+    )
+    references = select_references(resolved, shot.framing, profile, hardening=hardening)
     adapters = resolve_adapters(resolved, registry, defaults.family)
 
     chain: ChainFrame | None = None

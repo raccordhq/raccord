@@ -1,0 +1,37 @@
+{%- if kind == "character" -%}
+{%- set segs = [
+    ("hair", "hair " ~ d.hair.color_hex ~ ", " ~ d.hair.length ~ ", " ~ d.hair.style),
+    ("eyes", "eyes " ~ d.eyes),
+    ("build", "build " ~ d.build),
+    ("age", "age " ~ d.age_band),
+    ("skin", "skin " ~ d.skin_tone),
+] -%}
+{%- if d.distinguishing_marks -%}
+{%- set segs = segs + [("marks", "marks: " ~ d.distinguishing_marks | join(", "))] -%}
+{%- endif -%}
+{{ name }} ({{ state_name }}): character; {{ segs | promoted(promote) }}
+{%- elif kind == "prop" -%}
+{%- set segs = [
+    ("category", "category " ~ d.category),
+    ("materials", "materials " ~ d.materials | join(", ")),
+    ("color", "color " ~ d.color_hex),
+] -%}
+{%- if d.distinguishing -%}
+{%- set segs = segs + [("details", "details: " ~ d.distinguishing | join(", "))] -%}
+{%- endif -%}
+{{ name }}: prop; {{ segs | promoted(promote) }}
+{%- elif kind == "location" -%}
+{%- set segs = [
+    ("palette", "palette " ~ d.palette | join(", ")),
+    ("lighting", "lighting " ~ d.lighting_default),
+] -%}
+{{ name }}: location; {{ segs | promoted(promote) }}
+{%- elif kind == "style" -%}
+{%- set segs = [
+    ("medium", d.medium ~ ""),
+    ("palette", "palette " ~ d.palette | join(", ")),
+    ("grain", "grain " ~ d.grain),
+    ("lens", "lens language " ~ d.lens_language),
+] -%}
+visual style {{ name }}: {{ segs | promoted(promote) }}
+{%- endif -%}

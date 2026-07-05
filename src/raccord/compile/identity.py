@@ -13,16 +13,34 @@ from raccord.core.errors import RaccordError
 
 _RENDERABLE_KINDS = frozenset({"character", "prop", "location", "style"})
 
+
+def _promoted(segments: list[tuple[str, str]], promote: str) -> str:
+    """Join labelled segments, moving the promoted one first (stable order).
+
+    An empty or unknown ``promote`` key keeps the declaration order, so
+    unhardened rendering stays byte-identical (I2).
+    """
+    order = sorted(range(len(segments)), key=lambda i: (0 if segments[i][0] == promote else 1, i))
+    return "; ".join(segments[i][1] for i in order)
+
+
 _ENV = jinja2.Environment(
     undefined=jinja2.StrictUndefined,
     autoescape=False,
     keep_trailing_newline=False,
 )
+_ENV.filters["promoted"] = _promoted
 _CACHE: dict[str, jinja2.Template] = {}
 
 
-def build_identity_block(resolved: ResolvedEntity, family: str) -> str:
+def build_identity_block(resolved: ResolvedEntity, family: str, promote: str | None = None) -> str:
     """Render one entity's canonical identity text for a model family.
+
+    Args:
+        resolved: The entity with its story-position-active state.
+        family: Model family selecting the template.
+        promote: Hardening hint (ladder step 2): move this attribute segment
+            to the front of the block. ``None``/unknown keys are a no-op.
 
     Raises:
         UnknownModelFamilyError: If no identity template exists for family.
@@ -38,6 +56,7 @@ def build_identity_block(resolved: ResolvedEntity, family: str) -> str:
             kind=entity.kind,
             state_name=resolved.state.name,
             d=entity.descriptor,
+            promote=promote or "",
         )
         .strip()
     )

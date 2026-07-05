@@ -92,6 +92,20 @@ class ResolvedEntity:
     state: StateSnapshot
 
 
+class Hardening(_Frozen):
+    """Fault-directed conditioning hint (escalation ladder step 2, M4).
+
+    Promotes ``attribute`` to the front of the subject's identity block and
+    prefers ``detail``-role references for the subject's state. Unknown
+    attribute names are a documented no-op — the ladder (orchestrate) owns
+    the attribute vocabulary, the compiler just applies the hint.
+    """
+
+    entity_id: str
+    state_id: str
+    attribute: str
+
+
 class Obligation(_Frozen):
     """One verifiable obligation in a continuity contract."""
 

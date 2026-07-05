@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Raccord continuity report</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 0.4rem 0.8rem; border-bottom: 1px solid #ddd; }
+.badge { padding: 0.1rem 0.5rem; border-radius: 0.6rem; font-size: 0.85rem; }
+.fail { background: #fbd2d2; }
+.needs_human { background: #f2b8b8; font-weight: 600; }
+.repairable { background: #ffe3b3; }
+.pass_with_warnings { background: #fff8c4; }
+.pass { background: #d3f2d3; }
+.unrendered { background: #e8e8e8; }
+</style>
+</head>
+<body>
+<h1>Continuity dashboard</h1>
+<p>Shots ordered worst-first. Attempts and GPU minutes accumulate across the escalation ladder.</p>
+<table>
+<tr><th>Shot</th><th>Story pos</th><th>Verdict</th><th>Attempts</th><th>GPU min</th><th>Diagnosis</th></tr>
+{% for row in rows %}
+<tr>
+  <td><a href="shot-{{ row.shot_id }}.html">{{ row.shot_id }}</a></td>
+  <td>{{ row.story_pos }}</td>
+  <td><span class="badge {{ 'needs_human' if row.needs_human else row.classification }}">
+    {{ 'fail (needs human)' if row.needs_human else row.classification }}</span></td>
+  <td>{{ row.attempts }}</td>
+  <td>{{ '%.1f' | format(row.gpu_minutes) }}</td>
+  <td>{{ row.diagnosis }}</td>
+</tr>
+{% endfor %}
+</table>
+</body>
+</html>

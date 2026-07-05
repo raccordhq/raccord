@@ -1,0 +1,26 @@
+{
+  "family": "fake",
+  "template_version": 1,
+  "capabilities": {
+    "reference_budget": 4,
+    "supports_i2v": true,
+    "max_frames": 32,
+    "native_res": [64, 48]
+  },
+  "sampler": {
+    "steps": 1,
+    "cfg": 1.0,
+    "sampler_name": "fake",
+    "scheduler": "fake",
+    "width": 64,
+    "height": 48,
+    "frames": 32
+  },
+  "negative_block": "flicker, drift, inconsistent identity",
+  "thresholds": {
+    "identity": 0.62,
+    "appearance": 0.55,
+    "color": 0.8,
+    "style": 0.5
+  }
+}

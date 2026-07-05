@@ -1,0 +1,368 @@
+"""The raccord CLI (typer): plan, render, verify, report, reproduce.
+
+Prompts never appear here (I6) — users manipulate structured world data and
+shot intents; conditioning is compiled. Every command takes ``--project``
+(default: the current directory).
+"""
+
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from fnmatch import fnmatch
+from pathlib import Path
+from typing import cast, get_args
+
+import typer
+from pydantic import TypeAdapter, ValidationError
+
+from raccord.cli.backends import BackendWiring, wire_backend
+from raccord.cli.config import (
+    BudgetsConfig,
+    DeviceProfileConfig,
+    ProjectConfig,
+    config_path,
+    load_config,
+    write_config,
+)
+from raccord.compile.bundle import bundle_hash, compile_bundle
+from raccord.compile.contract import build_contract
+from raccord.compile.defaults import load_family_defaults
+from raccord.compile.models import ConditioningBundle, Hardening
+from raccord.core.errors import RaccordError
+from raccord.core.ids import new_ulid
+from raccord.lint.synthetic import synthetic_embedders
+from raccord.orchestrate.queue import JobQueue
+from raccord.orchestrate.scheduler import Budgets, DeviceProfile, Orchestrator
+from raccord.report.build import build_report
+from raccord.world.descriptors import Descriptor
+from raccord.world.events import ReferenceRole
+from raccord.world.shots import Framing
+from raccord.world.store import TakeRecord, VerdictRecord, WorldStore
+from raccord.world.view import WorldVersion
+
+app = typer.Typer(no_args_is_help=True, help="Raccord: local-first continuity engine.")
+entity_app = typer.Typer(no_args_is_help=True, help="Manage entities.")
+state_app = typer.Typer(no_args_is_help=True, help="Manage entity states.")
+ref_app = typer.Typer(no_args_is_help=True, help="Manage reference packs.")
+event_app = typer.Typer(no_args_is_help=True, help="Record story-time world events.")
+shot_app = typer.Typer(no_args_is_help=True, help="Manage shots.")
+take_app = typer.Typer(no_args_is_help=True, help="Accept or override takes.")
+entity_app.add_typer(state_app, name="state")
+entity_app.add_typer(ref_app, name="ref")
+app.add_typer(entity_app, name="entity")
+app.add_typer(event_app, name="event")
+app.add_typer(shot_app, name="shot")
+app.add_typer(take_app, name="take")
+
+_DESCRIPTOR = TypeAdapter[Descriptor](Descriptor)
+
+_PROJECT_OPTION = typer.Option(Path("."), "--project", "-p", help="Project directory.")
+
+
+@contextmanager
+def _guard() -> Iterator[None]:
+    try:
+        yield
+    except (RaccordError, ValidationError) as exc:
+        typer.secho(f"error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@app.command()
+def init(directory: Path) -> None:
+    """Initialize a raccord project (world store + config)."""
+    with _guard():
+        if config_path(directory).exists():
+            raise RaccordError(f"{directory} is already a raccord project")
+        directory.mkdir(parents=True, exist_ok=True)
+        with WorldStore(directory):
+            pass  # creates .raccord/world.db at the latest schema
+        config = ProjectConfig(project_id=new_ulid())
+        write_config(directory, config)
+    typer.echo(f"initialized raccord project {config.project_id} at {directory}")
+
+
+@entity_app.command("add")
+def entity_add(
+    name: str,
+    kind: str = typer.Option(..., help="character | prop | location | style"),
+    descriptor: str = typer.Option(..., help="Descriptor JSON for the kind."),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Create an entity from a typed descriptor."""
+    with _guard():
+        payload = json.loads(descriptor)
+        if not isinstance(payload, dict):
+            raise RaccordError("descriptor must be a JSON object")
+        payload.setdefault("kind", kind)
+        if payload["kind"] != kind:
+            raise RaccordError(f"--kind {kind!r} contradicts descriptor kind {payload['kind']!r}")
+        parsed = _DESCRIPTOR.validate_python(payload)
+        with WorldStore(project) as store:
+            entity_id = store.create_entity(name, parsed)
+    typer.echo(entity_id)
+
+
+@state_app.command("add")
+def state_add(entity: str, name: str, project: Path = _PROJECT_OPTION) -> None:
+    """Add a state to an entity's state machine."""
+    with _guard(), WorldStore(project) as store:
+        state_id = store.add_state(store.entity_id(entity), name)
+    typer.echo(state_id)
+
+
+@ref_app.command("add")
+def ref_add(
+    entity: str,
+    state: str,
+    image: Path,
+    role: str = typer.Option("front", help="front | three_quarter | profile | full_body | detail"),
+    note: str = typer.Option("", help="Curator note."),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Add a reference image to a state's pack (content-addressed)."""
+    with _guard():
+        if role not in get_args(ReferenceRole):
+            raise RaccordError(f"unknown role {role!r}; expected one of {get_args(ReferenceRole)}")
+        with WorldStore(project) as store:
+            entity_id = store.entity_id(entity)
+            state_id = store.state_id(entity_id, state)
+            ref = store.add_reference(
+                entity_id, state_id, image.read_bytes(), cast(ReferenceRole, role), note
+            )
+    typer.echo(ref.sha256)
+
+
+@event_app.command("add")
+def event_add(story_pos: str, entity: str, state: str, project: Path = _PROJECT_OPTION) -> None:
+    """Switch an entity's state at a story position (two clocks, I4)."""
+    with _guard(), WorldStore(project) as store:
+        entity_id = store.entity_id(entity)
+        store.switch_state_at(story_pos, entity_id, store.state_id(entity_id, state))
+    typer.echo(f"{entity} -> {state} at {story_pos}")
+
+
+@shot_app.command("add")
+def shot_add(
+    story_pos: str,
+    entities: str = typer.Option(..., help="Comma-separated entity names."),
+    framing: str = typer.Option("medium", help="close | medium | wide"),
+    parent: str | None = typer.Option(None, help="Parent shot id (chaining)."),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Add a shot (intent only, never prompt text — I6)."""
+    with _guard():
+        if framing not in get_args(Framing):
+            raise RaccordError(f"unknown framing {framing!r}; expected {get_args(Framing)}")
+        with WorldStore(project) as store:
+            ids = [store.entity_id(name.strip()) for name in entities.split(",") if name.strip()]
+            shot_id = store.add_shot(story_pos, ids, cast(Framing, framing), parent_shot=parent)
+    typer.echo(shot_id)
+
+
+@app.command()
+def plan(pattern: str = typer.Argument("*"), project: Path = _PROJECT_OPTION) -> None:
+    """Print the continuity contracts of matching shots (before rendering)."""
+    with _guard(), WorldStore(project) as store:
+        config = load_config(project)
+        defaults = load_family_defaults(_family_for(config.default_backend))
+        shots = [s for s in store.list_shots() if fnmatch(str(s.story_pos), pattern)]
+        if not shots:
+            typer.echo(f"no shots match {pattern!r}")
+            return
+        world = store.world()
+        for shot in shots:
+            contract = build_contract(shot, world.at(shot.story_pos), defaults)
+            typer.echo(contract.render_text())
+            typer.echo("")
+
+
+@app.command()
+def render(
+    pattern: str = typer.Argument("*"),
+    backend: str = typer.Option("fake", help="fake | comfyui"),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Render matching shots and verify every take (batch, ladder, budgets)."""
+    with _guard(), WorldStore(project) as store, JobQueue(project) as queue:
+        config = load_config(project)
+        wiring = wire_backend(backend, store)
+        refreshed = _refresh_embeddings(store)
+        if refreshed:
+            typer.echo(f"computed embeddings for {refreshed} state(s)")
+        shots = [s for s in store.list_shots() if fnmatch(str(s.story_pos), pattern)]
+        if not shots:
+            typer.echo(f"no shots match {pattern!r}")
+            return
+        orchestrator = _orchestrator(store, queue, wiring, config)
+        orchestrator.plan_shots([s.shot_id for s in shots])
+        batch = orchestrator.run_batch()
+        typer.echo(
+            f"rendered {batch.generated}, verified {batch.verified}, "
+            f"ladder retries {batch.ladder_retries}, needs_human {len(batch.needs_human)}"
+        )
+        for shot in shots:
+            takes = store.takes_for_shot(shot.shot_id)
+            verdicts = store.verdicts_for_take(takes[-1].take_id) if takes else ()
+            classification = verdicts[-1].classification if verdicts else "unrendered"
+            typer.echo(f"  {shot.story_pos}: {classification}")
+
+
+@app.command()
+def report(project: Path = _PROJECT_OPTION) -> None:
+    """Write the HTML continuity dashboard to <project>/report/."""
+    with _guard(), WorldStore(project) as store:
+        index = build_report(store, Path(project) / "report")
+    typer.echo(str(index))
+
+
+@app.command()
+def rerender(
+    take_id: str,
+    backend: str = typer.Option("fake", help="fake | comfyui"),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Reproduce a take from its manifest; asserts bundle-hash equality (I2)."""
+    with _guard(), WorldStore(project) as store:
+        config = load_config(project)
+        wiring = wire_backend(backend, store)
+        take = store.take(take_id)
+        shot = store.shot(take.shot_id)
+        bundle = _recompile(store, take, wiring, config)
+        recomputed = bundle_hash(bundle)
+        if recomputed != take.manifest.get("bundle_hash"):
+            raise RaccordError(
+                f"recompiled bundle hash {recomputed} does not match the manifest's "
+                f"{take.manifest.get('bundle_hash')}; refusing to submit (I2)"
+            )
+        result = wiring.backend.render(bundle)
+        manifest = dict(take.manifest)
+        manifest["rerender_of"] = take_id
+        new_take = store.record_take(shot.shot_id, manifest, result.video_bytes)
+    typer.echo(f"bundle hash verified ({recomputed})")
+    typer.echo(new_take)
+
+
+@take_app.command("accept")
+def take_accept(
+    take_id: str,
+    reason: str = typer.Option("", help="Optional note."),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Record explicit human acceptance of a take (calibration data, M5)."""
+    with _guard(), WorldStore(project) as store:
+        verdict = _latest_verdict(store, take_id)
+        store.record_verdict_feedback(verdict.verdict_id, "accept", reason)
+    typer.echo(f"accepted take {take_id} (verdict was {verdict.classification})")
+
+
+@take_app.command("override")
+def take_override(
+    take_id: str,
+    reason: str = typer.Option(..., help="Why the verdict is being overridden."),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Accept a take DESPITE its verdict (the L5 override-to-accept path)."""
+    with _guard(), WorldStore(project) as store:
+        verdict = _latest_verdict(store, take_id)
+        store.record_verdict_feedback(verdict.verdict_id, "accept", f"override: {reason}")
+    typer.echo(f"overrode {verdict.classification} verdict on take {take_id}")
+
+
+def _latest_verdict(store: WorldStore, take_id: str) -> VerdictRecord:
+    verdicts = store.verdicts_for_take(take_id)
+    if not verdicts:
+        raise RaccordError(f"take {take_id!r} has no verdict yet; run 'raccord render' first")
+    return verdicts[-1]
+
+
+def _family_for(backend: str) -> str:
+    return "fake" if backend == "fake" else backend
+
+
+def _orchestrator(
+    store: WorldStore, queue: JobQueue, wiring: BackendWiring, config: ProjectConfig
+) -> Orchestrator:
+    device: DeviceProfileConfig = config.device_profile
+    budgets: BudgetsConfig = config.budgets
+    return Orchestrator(
+        store,
+        queue,
+        wiring.backend,
+        wiring.verifier,
+        project_id=config.project_id,
+        family=wiring.family,
+        device=DeviceProfile(vram_gb=device.vram_gb, phase_batch_size=device.phase_batch_size),
+        budgets=Budgets(max_attempts=budgets.max_attempts, max_gpu_minutes=budgets.max_gpu_minutes),
+        frame_extractor=wiring.frame_extractor,
+        frame_scorer_factory=wiring.frame_scorer_factory,
+    )
+
+
+def _refresh_embeddings(store: WorldStore) -> int:
+    """Compute missing/stale embeddings with the synthetic stack (fake path)."""
+    snapshot = store.world().at("0.0")
+    refreshed = 0
+    for entity in snapshot.entities:
+        for state in entity.states:
+            if not state.references:
+                continue
+            rows = store.embeddings_for_state(state.state_id)
+            if len(rows) < 3 or any(row.stale for row in rows.values()):
+                store.compute_embeddings(state.state_id, synthetic_embedders())
+                refreshed += 1
+    return refreshed
+
+
+def _recompile(
+    store: WorldStore, take: TakeRecord, wiring: BackendWiring, config: ProjectConfig
+) -> ConditioningBundle:
+    manifest = take.manifest
+    shot = store.shot(take.shot_id)
+    stored_version = manifest.get("world_version")
+    if not isinstance(stored_version, dict):
+        raise RaccordError(f"take {take.take_id!r} has no world_version in its manifest")
+    event_count = stored_version.get("event_count")
+    log_hash = stored_version.get("log_hash")
+    if not isinstance(event_count, int) or not isinstance(log_hash, str):
+        raise RaccordError("malformed world_version in manifest")
+    snapshot = store.world().at(shot.story_pos, WorldVersion(event_count, log_hash))
+    family = manifest.get("family")
+    if not isinstance(family, str):
+        family = wiring.family
+    attempt = manifest.get("attempt")
+    if not isinstance(attempt, int):
+        raise RaccordError(f"take {take.take_id!r} has no attempt in its manifest")
+    raw_hardening = manifest.get("hardening")
+    hardening = Hardening.model_validate(raw_hardening) if raw_hardening is not None else None
+    parent_take = None
+    parent_video = None
+    chain_source = manifest.get("chain_source_take")
+    if isinstance(chain_source, str):
+        parent_take = store.take(chain_source)
+        parent_video = store.blobs.get(parent_take.output_blob)
+    project_id = manifest.get("project_id")
+    if not isinstance(project_id, str):
+        project_id = config.project_id
+    return compile_bundle(
+        project_id=project_id,
+        shot=shot,
+        world=snapshot,
+        profile=wiring.backend.capabilities(),
+        defaults=load_family_defaults(family),
+        registry=store.registry_rows(family),
+        attempt=attempt,
+        blobs=store.blobs,
+        parent_take=parent_take,
+        parent_video=parent_video,
+        frame_extractor=wiring.frame_extractor,
+        frame_scorer=(
+            wiring.frame_scorer_factory(parent_video) if parent_video is not None else None
+        ),
+        hardening=hardening,
+    )
+
+
+def main() -> None:
+    """Console-script entry point."""
+    app()

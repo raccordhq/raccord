@@ -1,0 +1,125 @@
+"""Orchestrator test fakes: backend wrappers over the src fake pipeline."""
+
+import math
+
+from raccord.adapters.fake_backend import FakeBackend
+from raccord.compile.models import CapabilityProfile, ConditioningBundle
+from raccord.core.clips import (
+    SyntheticClip,
+    SyntheticFace,
+    SyntheticFrame,
+    decode_clip,
+    encode_clip,
+    unit_hash_vector,
+)
+from raccord.core.errors import RaccordError
+from raccord.orchestrate.ports import RenderResult
+
+DRIFT_FRAMES = 6
+"""Frames drifted at the clip tail: 6 of 32 = 18.75% — repairable territory."""
+
+DRIFT_ANGLE = math.radians(75)  # cos 75° ≈ 0.26: far below the 0.62 threshold
+
+
+class AdapterRenderBackend:
+    """RenderBackend over a BackendAdapter (mirrors the CLI's wiring)."""
+
+    def __init__(self, adapter: FakeBackend) -> None:
+        self._adapter = adapter
+
+    def capabilities(self) -> CapabilityProfile:
+        return self._adapter.capabilities()
+
+    def render(self, bundle: ConditioningBundle) -> RenderResult:
+        job = self._adapter.lower(bundle)
+        draft = self._adapter.collect(self._adapter.submit(job))
+        gpu = draft.runtime_stats.get("gpu_seconds", 0.0)
+        assert isinstance(gpu, int | float)
+        return RenderResult(
+            video_bytes=draft.video_bytes,
+            gpu_seconds=float(gpu),
+            backend_graph_hash=draft.backend_graph_hash,
+            template_id=job.template_id,
+            template_version=job.template_version,
+        )
+
+
+def _rotate(vector: tuple[float, ...], angle: float) -> tuple[float, ...]:
+    """Rotate a unit vector toward a fixed orthogonal direction."""
+    other = unit_hash_vector(b"drift-ortho-direction", dim=len(vector))
+    dot = sum(a * b for a, b in zip(vector, other, strict=True))
+    ortho = [b - dot * a for a, b in zip(vector, other, strict=True)]
+    norm = math.sqrt(sum(v * v for v in ortho))
+    ortho = [v / norm for v in ortho]
+    return tuple(
+        math.cos(angle) * a + math.sin(angle) * o for a, o in zip(vector, ortho, strict=True)
+    )
+
+
+def drift_result(result: RenderResult) -> RenderResult:
+    """Rotate the face identities of a render's tail frames past threshold."""
+    clip = decode_clip(result.video_bytes)
+    drift_from = len(clip.frames) - DRIFT_FRAMES
+    frames = []
+    for idx, frame in enumerate(clip.frames):
+        if idx < drift_from:
+            frames.append(frame)
+            continue
+        frames.append(
+            SyntheticFrame(
+                base_color=frame.base_color,
+                faces=tuple(
+                    SyntheticFace(f.x0, f.y0, f.x1, f.y1, _rotate(f.vector, DRIFT_ANGLE))
+                    for f in frame.faces
+                ),
+            )
+        )
+    drifted = encode_clip(SyntheticClip(fps=clip.fps, frames=tuple(frames)))
+    return RenderResult(
+        video_bytes=drifted,
+        gpu_seconds=result.gpu_seconds,
+        backend_graph_hash=result.backend_graph_hash,
+        template_id=result.template_id,
+        template_version=result.template_version,
+    )
+
+
+class DriftingBackend(AdapterRenderBackend):
+    """Fake backend that persistently drifts identities at the clip tail.
+
+    Every attempt drifts (the fault never self-heals), so the ladder runs
+    its full course: re-seed, harden, exhaust.
+    """
+
+    def render(self, bundle: ConditioningBundle) -> RenderResult:
+        return drift_result(super().render(bundle))
+
+
+class FlakyFirstRenderBackend(AdapterRenderBackend):
+    """Drifts only the very first render — the normal drift-recovery path.
+
+    The parent's attempt 1 comes back repairable; its re-seed (and anything
+    chained downstream) renders clean.
+    """
+
+    def __init__(self, adapter: FakeBackend) -> None:
+        super().__init__(adapter)
+        self._calls = 0
+
+    def render(self, bundle: ConditioningBundle) -> RenderResult:
+        self._calls += 1
+        result = super().render(bundle)
+        return drift_result(result) if self._calls == 1 else result
+
+
+class ExplodingBackend(AdapterRenderBackend):
+    """Raises a domain error for one story position; renders the rest."""
+
+    def __init__(self, adapter: FakeBackend, fail_pos: str) -> None:
+        super().__init__(adapter)
+        self._fail_pos = fail_pos
+
+    def render(self, bundle: ConditioningBundle) -> RenderResult:
+        if str(bundle.story_pos) == self._fail_pos:
+            raise RaccordError(f"backend exploded on {self._fail_pos}")
+        return super().render(bundle)

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shot {{ story_pos }} — Raccord</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; }
+.take { border: 1px solid #ddd; border-radius: 0.5rem; padding: 1rem; margin-bottom: 1.5rem; }
+.check { margin: 0.8rem 0; }
+svg.spark { border: 1px solid #eee; vertical-align: middle; }
+svg.spark .curve { fill: none; stroke: #2266cc; stroke-width: 1.5; }
+svg.spark .failing { fill: #e05555; opacity: 0.25; }
+img.thumb, img.ref { height: 72px; border: 1px solid #ccc; margin-right: 0.4rem; }
+.refblock { display: inline-block; margin-right: 1.5rem; vertical-align: top; }
+code { background: #f4f4f4; padding: 0.1rem 0.3rem; }
+</style>
+</head>
+<body>
+<p><a href="index.html">&larr; dashboard</a></p>
+<h1>Shot {{ story_pos }} <code>{{ shot_id }}</code></h1>
+
+<h2>Canonical references</h2>
+{% for block in references %}
+<div class="refblock">
+  <h3>{{ block.label }}</h3>
+  {% for image in block.images %}
+    {% if image.src %}<img class="ref" src="{{ image.src }}" alt="{{ image.role }}">
+    {% else %}<code>{{ image.role }}</code>{% endif %}
+  {% endfor %}
+</div>
+{% endfor %}
+
+<h2>Takes (newest first)</h2>
+{% for take in take_blocks %}
+<div class="take">
+  <h3>take <code>{{ take.take_id }}</code> — attempt {{ take.attempt }} — {{ take.classification }}</h3>
+  <p>{{ take.diagnosis }}</p>
+  {% for check in take.checks %}
+  <div class="check">
+    <strong>{{ check.check_id }}</strong>
+    {% if check.score is not none %}(score {{ '%.3f' | format(check.score) }}){% endif %}<br>
+    {{ check.sparkline | safe }}
+    <p>{{ check.diagnosis }}</p>
+    {% for thumb in check.thumbnails %}
+      <img class="thumb" src="{{ thumb.src }}" alt="evidence frame {{ thumb.frame }}">
+    {% endfor %}
+  </div>
+  {% endfor %}
+</div>
+{% endfor %}
+</body>
+</html>
