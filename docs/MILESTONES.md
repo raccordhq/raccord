@@ -1,0 +1,8 @@
+# Milestones
+Detailed specs arrive as docs/milestones/M<n>.md via later prompts. Index:
+- M1 core domain + World State Store (L1)
+- M2 Conditioning Compiler + ComfyUI/Wan adapter (L2)
+- M3 Continuity Linter v0: identity + color checks, verdict engine (L4 subset)
+- M4 Orchestrator + CLI + HTML report → Phase-0 complete (L3, L5 subset)
+- M5 appearance/prop checks, chain-frame selection, ladder 1–3, calibration (Phase-1 start)
+Status table maintained in docs/PROGRESS.md.
