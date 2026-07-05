@@ -43,6 +43,7 @@ select = ["E", "W", "F", "I", "UP", "B", "SIM"]
 
 [tool.mypy]
 strict = true
+plugins = ["pydantic.mypy"]
 files = ["src/raccord", "tests"]
 mypy_path = ["src"]
 explicit_package_bases = true

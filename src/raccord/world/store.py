@@ -1,0 +1,412 @@
+"""WorldStore: L1 persistence — event log, projections, blobs, embeddings.
+
+The append-only ``world_events`` log is the source of truth (fold it via
+:meth:`WorldStore.world`); entity tables are head projections used for
+validation and queries. Embeddings are derived data keyed by (state, kind)
+with a ``stale`` flag maintained by the sync invariant: editing a descriptor
+or a reference pack marks the affected states stale, ``compute_embeddings``
+rebuilds and clears.
+"""
+
+import sqlite3
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from types import TracebackType
+
+import numpy as np
+from numpy.typing import NDArray
+from pydantic import JsonValue
+
+from raccord.core.errors import (
+    DuplicateError,
+    EmptyReferencePackError,
+    EntityNotFoundError,
+    RaccordError,
+    RuleNotFoundError,
+    StateNotFoundError,
+)
+from raccord.core.hashing import canonical_json
+from raccord.core.ids import new_ulid
+from raccord.core.storypos import StoryPos
+from raccord.world.blobstore import BlobRef, BlobStore
+from raccord.world.db import open_db
+from raccord.world.descriptors import Descriptor
+from raccord.world.events import (
+    WORLD_EVENT_ADAPTER,
+    DescriptorUpdated,
+    EntityCreated,
+    ReferenceAdded,
+    ReferenceRole,
+    RuleAdded,
+    RuleRetired,
+    StateAdded,
+    StateSwitchedAt,
+    WorldEvent,
+)
+from raccord.world.ports import EMBEDDING_KINDS, Embedder, EmbeddingKind
+from raccord.world.view import World, WorldVersion
+
+DEFAULT_STATE_NAME = "default"
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class EmbeddingRow:
+    """One stored embedding for a (state, kind) pair."""
+
+    state_id: str
+    kind: EmbeddingKind
+    vector: NDArray[np.float32]
+    model_id: str
+    stale: bool
+
+
+class WorldStore:
+    """Persistent world state for one project, rooted at ``<project>/.raccord``.
+
+    Args:
+        project_root: Project directory; the store lives in ``.raccord/``.
+        clock: ISO-timestamp factory for event rows (tests/replays only).
+        id_factory: Row-id factory (tests/replays only); defaults to ULIDs,
+            the documented I7 exception in :mod:`raccord.core.ids`.
+    """
+
+    def __init__(
+        self,
+        project_root: Path,
+        *,
+        clock: Callable[[], str] | None = None,
+        id_factory: Callable[[], str] | None = None,
+    ) -> None:
+        root = Path(project_root)
+        (root / ".raccord").mkdir(parents=True, exist_ok=True)
+        self._blobs = BlobStore(root)
+        self._conn = open_db(root / ".raccord" / "world.db")
+        self._clock = clock if clock is not None else _utc_now
+        self._new_id = id_factory if id_factory is not None else new_ulid
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def close(self) -> None:
+        """Close the underlying database connection."""
+        self._conn.close()
+
+    def __enter__(self) -> "WorldStore":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    # -- reads -------------------------------------------------------------
+
+    @property
+    def blobs(self) -> BlobStore:
+        """The project's content-addressed blob store."""
+        return self._blobs
+
+    def events(self) -> tuple[WorldEvent, ...]:
+        """The full event log in append order."""
+        rows = self._conn.execute("SELECT payload FROM world_events ORDER BY seq").fetchall()
+        return tuple(WORLD_EVENT_ADAPTER.validate_json(row["payload"]) for row in rows)
+
+    def world(self) -> World:
+        """A read-side view over the current event log."""
+        return World(self.events())
+
+    def head_version(self) -> WorldVersion:
+        """Version of the event log as of now (wall clock)."""
+        return self.world().head_version
+
+    def entity_id(self, name: str) -> str:
+        """Id of the entity named ``name``.
+
+        Raises:
+            EntityNotFoundError: If no entity has that name.
+        """
+        row = self._conn.execute("SELECT id FROM entities WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            raise EntityNotFoundError(name)
+        return str(row["id"])
+
+    def state_id(self, entity_id: str, state_name: str) -> str:
+        """Id of the state named ``state_name`` on ``entity_id``.
+
+        Raises:
+            StateNotFoundError: If the entity has no such state.
+        """
+        self._entity_row(entity_id)
+        row = self._conn.execute(
+            "SELECT id FROM entity_states WHERE entity_id = ? AND name = ?",
+            (entity_id, state_name),
+        ).fetchone()
+        if row is None:
+            raise StateNotFoundError(f"{entity_id}/{state_name}")
+        return str(row["id"])
+
+    def embeddings_for_state(self, state_id: str) -> dict[EmbeddingKind, EmbeddingRow]:
+        """All stored embeddings for a state, keyed by kind."""
+        self._state_row(state_id)
+        rows = self._conn.execute(
+            "SELECT state_id, kind, vector, model_id, stale FROM embeddings WHERE state_id = ?",
+            (state_id,),
+        ).fetchall()
+        result: dict[EmbeddingKind, EmbeddingRow] = {}
+        for row in rows:
+            kind: EmbeddingKind = row["kind"]
+            result[kind] = EmbeddingRow(
+                state_id=row["state_id"],
+                kind=kind,
+                vector=np.frombuffer(row["vector"], dtype=np.float32).copy(),
+                model_id=row["model_id"],
+                stale=bool(row["stale"]),
+            )
+        return result
+
+    # -- entity API (each call appends events and updates projections) ------
+
+    def create_entity(self, name: str, descriptor: Descriptor) -> str:
+        """Create an entity with a ``"default"`` state; returns its id.
+
+        Raises:
+            DuplicateError: If an entity named ``name`` already exists.
+        """
+        row = self._conn.execute("SELECT id FROM entities WHERE name = ?", (name,)).fetchone()
+        if row is not None:
+            raise DuplicateError(f"entity name already exists: {name!r}")
+        entity_id = self._new_id()
+        state_id = self._new_id()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO entities (id, kind, name, descriptor) VALUES (?, ?, ?, ?)",
+                (entity_id, descriptor.kind, name, _descriptor_json(descriptor)),
+            )
+            self._conn.execute(
+                "INSERT INTO entity_states (id, entity_id, name) VALUES (?, ?, ?)",
+                (state_id, entity_id, DEFAULT_STATE_NAME),
+            )
+            self._append(EntityCreated(entity_id=entity_id, name=name, descriptor=descriptor))
+            self._append(
+                StateAdded(entity_id=entity_id, state_id=state_id, name=DEFAULT_STATE_NAME)
+            )
+        return entity_id
+
+    def update_descriptor(self, entity_id: str, descriptor: Descriptor) -> None:
+        """Replace an entity's descriptor; all its states' embeddings go stale.
+
+        Raises:
+            EntityNotFoundError: If the entity does not exist.
+            RaccordError: If the new descriptor changes the entity's kind.
+        """
+        current = self._entity_row(entity_id)
+        if current["kind"] != descriptor.kind:
+            raise RaccordError(
+                f"cannot change entity kind from {current['kind']!r} to {descriptor.kind!r}"
+            )
+        with self._conn:
+            self._conn.execute(
+                "UPDATE entities SET descriptor = ? WHERE id = ?",
+                (_descriptor_json(descriptor), entity_id),
+            )
+            self._conn.execute(
+                "UPDATE embeddings SET stale = 1 WHERE state_id IN "
+                "(SELECT id FROM entity_states WHERE entity_id = ?)",
+                (entity_id,),
+            )
+            self._append(DescriptorUpdated(entity_id=entity_id, descriptor=descriptor))
+
+    def add_state(self, entity_id: str, name: str) -> str:
+        """Add a state to an entity's state machine; returns the state id.
+
+        Raises:
+            EntityNotFoundError: If the entity does not exist.
+            DuplicateError: If the entity already has a state named ``name``.
+        """
+        self._entity_row(entity_id)
+        row = self._conn.execute(
+            "SELECT id FROM entity_states WHERE entity_id = ? AND name = ?",
+            (entity_id, name),
+        ).fetchone()
+        if row is not None:
+            raise DuplicateError(f"state name already exists: {entity_id}/{name}")
+        state_id = self._new_id()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO entity_states (id, entity_id, name) VALUES (?, ?, ?)",
+                (state_id, entity_id, name),
+            )
+            self._append(StateAdded(entity_id=entity_id, state_id=state_id, name=name))
+        return state_id
+
+    def add_reference(
+        self,
+        entity_id: str,
+        state_id: str,
+        image_bytes: bytes,
+        role: ReferenceRole,
+        note: str = "",
+    ) -> BlobRef:
+        """Add a reference image to a state's pack; that state goes stale.
+
+        The image lands in the blob store (content-addressed, write-once)
+        and the event records only the blob ref.
+
+        Raises:
+            EntityNotFoundError: If the entity does not exist.
+            StateNotFoundError: If the state is missing or belongs to a
+                different entity.
+        """
+        self._owned_state_row(entity_id, state_id)
+        ref = self._blobs.put(image_bytes)
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO reference_images (id, state_id, blob_ref, role, note) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (self._new_id(), state_id, ref.sha256, role, note),
+            )
+            self._conn.execute("UPDATE embeddings SET stale = 1 WHERE state_id = ?", (state_id,))
+            self._append(
+                ReferenceAdded(
+                    entity_id=entity_id,
+                    state_id=state_id,
+                    blob_ref=ref.sha256,
+                    role=role,
+                    note=note,
+                )
+            )
+        return ref
+
+    def switch_state_at(self, story_pos: StoryPos | str, entity_id: str, state_id: str) -> None:
+        """Record a story-time state switch (I4).
+
+        Shots at or after ``story_pos`` in story order resolve the entity to
+        ``state_id``.
+
+        Raises:
+            EntityNotFoundError: If the entity does not exist.
+            StateNotFoundError: If the state is missing or belongs to a
+                different entity.
+        """
+        pos = StoryPos.parse(story_pos) if isinstance(story_pos, str) else story_pos
+        self._owned_state_row(entity_id, state_id)
+        self._append(
+            StateSwitchedAt(story_pos=pos, entity_id=entity_id, state_id=state_id),
+            story_pos=pos,
+        )
+
+    def add_rule(self, kind: str, params: Mapping[str, JsonValue] | None = None) -> str:
+        """Add a declarative continuity rule; returns the rule id."""
+        rule_id = self._new_id()
+        rule_params = dict(params) if params is not None else {}
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO rules (id, kind, params, retired) VALUES (?, ?, ?, 0)",
+                (rule_id, kind, canonical_json(rule_params).decode("utf-8")),
+            )
+            self._append(RuleAdded(rule_id=rule_id, kind=kind, params=rule_params))
+        return rule_id
+
+    def retire_rule(self, rule_id: str) -> None:
+        """Retire a rule so it no longer applies.
+
+        Raises:
+            RuleNotFoundError: If the rule does not exist.
+        """
+        row = self._conn.execute("SELECT id FROM rules WHERE id = ?", (rule_id,)).fetchone()
+        if row is None:
+            raise RuleNotFoundError(rule_id)
+        with self._conn:
+            self._conn.execute("UPDATE rules SET retired = 1 WHERE id = ?", (rule_id,))
+            self._append(RuleRetired(rule_id=rule_id))
+
+    # -- embeddings (derived data; the third synchronized representation) ---
+
+    def compute_embeddings(
+        self, state_id: str, embedders: Mapping[EmbeddingKind, Embedder]
+    ) -> None:
+        """Fill identity/appearance/color_signature rows for a state.
+
+        Each kind's vector is the mean of the per-reference embeddings from
+        that kind's embedder, over the pack in insertion order. Clears the
+        state's ``stale`` flag.
+
+        Args:
+            state_id: The state whose pack to embed.
+            embedders: One embedder per embedding kind; all three kinds are
+                required.
+
+        Raises:
+            StateNotFoundError: If the state does not exist.
+            EmptyReferencePackError: If the state has no reference images.
+            RaccordError: If an embedder is missing for some kind.
+        """
+        self._state_row(state_id)
+        missing = [kind for kind in EMBEDDING_KINDS if kind not in embedders]
+        if missing:
+            raise RaccordError(f"missing embedders for kinds: {missing}")
+        rows = self._conn.execute(
+            "SELECT blob_ref FROM reference_images WHERE state_id = ? ORDER BY rowid",
+            (state_id,),
+        ).fetchall()
+        if not rows:
+            raise EmptyReferencePackError(state_id)
+        images = [self._blobs.get(BlobRef(row["blob_ref"])) for row in rows]
+        with self._conn:
+            for kind in EMBEDDING_KINDS:
+                embedder = embedders[kind]
+                vectors = np.stack(
+                    [np.asarray(embedder.embed_image(image), dtype=np.float32) for image in images]
+                )
+                vector = vectors.mean(axis=0, dtype=np.float32)
+                self._conn.execute(
+                    "INSERT INTO embeddings (state_id, kind, vector, model_id, stale) "
+                    "VALUES (?, ?, ?, ?, 0) "
+                    "ON CONFLICT (state_id, kind) DO UPDATE SET "
+                    "vector = excluded.vector, model_id = excluded.model_id, stale = 0",
+                    (state_id, kind, vector.tobytes(), embedder.model_id),
+                )
+
+    # -- internals -----------------------------------------------------------
+
+    def _append(self, event: WorldEvent, story_pos: StoryPos | None = None) -> None:
+        payload = canonical_json(event.model_dump(mode="json")).decode("utf-8")
+        self._conn.execute(
+            "INSERT INTO world_events (wallclock, story_pos, type, payload) VALUES (?, ?, ?, ?)",
+            (self._clock(), str(story_pos) if story_pos is not None else None, event.type, payload),
+        )
+
+    def _entity_row(self, entity_id: str) -> sqlite3.Row:
+        row = self._conn.execute(
+            "SELECT id, kind, name FROM entities WHERE id = ?", (entity_id,)
+        ).fetchone()
+        if row is None:
+            raise EntityNotFoundError(entity_id)
+        return row  # type: ignore[no-any-return]
+
+    def _state_row(self, state_id: str) -> sqlite3.Row:
+        row = self._conn.execute(
+            "SELECT id, entity_id, name FROM entity_states WHERE id = ?", (state_id,)
+        ).fetchone()
+        if row is None:
+            raise StateNotFoundError(state_id)
+        return row  # type: ignore[no-any-return]
+
+    def _owned_state_row(self, entity_id: str, state_id: str) -> sqlite3.Row:
+        self._entity_row(entity_id)
+        row = self._state_row(state_id)
+        if row["entity_id"] != entity_id:
+            raise StateNotFoundError(f"state {state_id!r} does not belong to {entity_id!r}")
+        return row
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _descriptor_json(descriptor: Descriptor) -> str:
+    return canonical_json(descriptor.model_dump(mode="json")).decode("utf-8")
