@@ -53,7 +53,13 @@ def content_hash(obj: object) -> str:
 
 
 def _validate(obj: object, path: str) -> None:
-    if obj is None or isinstance(obj, (str, int, bool)):
+    if obj is None or isinstance(obj, (int, bool)):
+        return
+    if isinstance(obj, str):
+        try:
+            obj.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise RaccordError(f"unencodable string at {path}: {exc}") from exc
         return
     if isinstance(obj, float):
         if math.isnan(obj) or math.isinf(obj):

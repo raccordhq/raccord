@@ -46,7 +46,7 @@ from raccord.world.events import (
     WorldEvent,
 )
 from raccord.world.ports import EMBEDDING_KINDS, Embedder, EmbeddingKind
-from raccord.world.view import World, WorldVersion
+from raccord.world.view import World, WorldVersion, payload_of
 
 DEFAULT_STATE_NAME = "default"
 
@@ -116,8 +116,15 @@ class WorldStore:
         return tuple(WORLD_EVENT_ADAPTER.validate_json(row["payload"]) for row in rows)
 
     def world(self) -> World:
-        """A read-side view over the current event log."""
-        return World(self.events())
+        """A read-side view over the current event log.
+
+        The stored canonical payload strings ride along so world versions
+        are pinned to the immutable log bytes, not to current model shapes.
+        """
+        rows = self._conn.execute("SELECT payload FROM world_events ORDER BY seq").fetchall()
+        payloads = tuple(str(row["payload"]) for row in rows)
+        events = tuple(WORLD_EVENT_ADAPTER.validate_json(payload) for payload in payloads)
+        return World(events, payloads)
 
     def head_version(self) -> WorldVersion:
         """Version of the event log as of now (wall clock)."""
@@ -181,19 +188,24 @@ class WorldStore:
             raise DuplicateError(f"entity name already exists: {name!r}")
         entity_id = self._new_id()
         state_id = self._new_id()
-        with self._conn:
-            self._conn.execute(
-                "INSERT INTO entities (id, kind, name, descriptor) VALUES (?, ?, ?, ?)",
-                (entity_id, descriptor.kind, name, _descriptor_json(descriptor)),
-            )
-            self._conn.execute(
-                "INSERT INTO entity_states (id, entity_id, name) VALUES (?, ?, ?)",
-                (state_id, entity_id, DEFAULT_STATE_NAME),
-            )
-            self._append(EntityCreated(entity_id=entity_id, name=name, descriptor=descriptor))
-            self._append(
-                StateAdded(entity_id=entity_id, state_id=state_id, name=DEFAULT_STATE_NAME)
-            )
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO entities (id, kind, name, descriptor) VALUES (?, ?, ?, ?)",
+                    (entity_id, descriptor.kind, name, _descriptor_json(descriptor)),
+                )
+                self._conn.execute(
+                    "INSERT INTO entity_states (id, entity_id, name) VALUES (?, ?, ?)",
+                    (state_id, entity_id, DEFAULT_STATE_NAME),
+                )
+                self._append(EntityCreated(entity_id=entity_id, name=name, descriptor=descriptor))
+                self._append(
+                    StateAdded(entity_id=entity_id, state_id=state_id, name=DEFAULT_STATE_NAME)
+                )
+        except sqlite3.IntegrityError as exc:
+            # The friendly pre-check can lose a race against another
+            # connection; the UNIQUE constraint is the real guard.
+            raise DuplicateError(f"entity name already exists: {name!r}") from exc
         return entity_id
 
     def update_descriptor(self, entity_id: str, descriptor: Descriptor) -> None:
@@ -235,12 +247,15 @@ class WorldStore:
         if row is not None:
             raise DuplicateError(f"state name already exists: {entity_id}/{name}")
         state_id = self._new_id()
-        with self._conn:
-            self._conn.execute(
-                "INSERT INTO entity_states (id, entity_id, name) VALUES (?, ?, ?)",
-                (state_id, entity_id, name),
-            )
-            self._append(StateAdded(entity_id=entity_id, state_id=state_id, name=name))
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO entity_states (id, entity_id, name) VALUES (?, ?, ?)",
+                    (state_id, entity_id, name),
+                )
+                self._append(StateAdded(entity_id=entity_id, state_id=state_id, name=name))
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateError(f"state name already exists: {entity_id}/{name}") from exc
         return state_id
 
     def add_reference(
@@ -294,10 +309,11 @@ class WorldStore:
         """
         pos = StoryPos.parse(story_pos) if isinstance(story_pos, str) else story_pos
         self._owned_state_row(entity_id, state_id)
-        self._append(
-            StateSwitchedAt(story_pos=pos, entity_id=entity_id, state_id=state_id),
-            story_pos=pos,
-        )
+        with self._conn:
+            self._append(
+                StateSwitchedAt(story_pos=pos, entity_id=entity_id, state_id=state_id),
+                story_pos=pos,
+            )
 
     def add_rule(self, kind: str, params: Mapping[str, JsonValue] | None = None) -> str:
         """Add a declarative continuity rule; returns the rule id."""
@@ -315,13 +331,17 @@ class WorldStore:
         """Retire a rule so it no longer applies.
 
         Raises:
-            RuleNotFoundError: If the rule does not exist.
+            RuleNotFoundError: If the rule does not exist or is already
+                retired. The guard runs inside the write transaction, so a
+                second ``RuleRetired`` event can never reach the append-only
+                log (which would poison every future fold).
         """
-        row = self._conn.execute("SELECT id FROM rules WHERE id = ?", (rule_id,)).fetchone()
-        if row is None:
-            raise RuleNotFoundError(rule_id)
         with self._conn:
-            self._conn.execute("UPDATE rules SET retired = 1 WHERE id = ?", (rule_id,))
+            cursor = self._conn.execute(
+                "UPDATE rules SET retired = 1 WHERE id = ? AND retired = 0", (rule_id,)
+            )
+            if cursor.rowcount == 0:
+                raise RuleNotFoundError(rule_id)
             self._append(RuleRetired(rule_id=rule_id))
 
     # -- embeddings (derived data; the third synchronized representation) ---
@@ -374,7 +394,7 @@ class WorldStore:
     # -- internals -----------------------------------------------------------
 
     def _append(self, event: WorldEvent, story_pos: StoryPos | None = None) -> None:
-        payload = canonical_json(event.model_dump(mode="json")).decode("utf-8")
+        payload = payload_of(event)
         self._conn.execute(
             "INSERT INTO world_events (wallclock, story_pos, type, payload) VALUES (?, ?, ?, ?)",
             (self._clock(), str(story_pos) if story_pos is not None else None, event.type, payload),

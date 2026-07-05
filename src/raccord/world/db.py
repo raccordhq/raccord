@@ -4,7 +4,7 @@ import sqlite3
 from importlib import resources
 from pathlib import Path
 
-from raccord.core.errors import SchemaVersionError
+from raccord.core.errors import MigrationError, SchemaVersionError
 
 
 def open_db(path: Path | str) -> sqlite3.Connection:
@@ -23,11 +23,15 @@ def open_db(path: Path | str) -> sqlite3.Connection:
 def migrate(conn: sqlite3.Connection) -> None:
     """Bring the schema up to the latest version.
 
-    Migration stub: scripts are applied sequentially, script ``i`` migrating
-    ``user_version`` ``i`` to ``i + 1``. Currently there is only v1.
+    Each migration step is atomic: its statements and the ``user_version``
+    bump share one immediate transaction, so a crash or failing script
+    leaves the database exactly at the previous version. ``BEGIN IMMEDIATE``
+    also serializes concurrent first opens — the loser re-reads
+    ``user_version`` inside its own transaction and skips finished steps.
 
     Raises:
         SchemaVersionError: If the database is newer than this build.
+        MigrationError: If a migration script fails (the step rolls back).
     """
     migrations = _migrations()
     latest = len(migrations)
@@ -36,13 +40,49 @@ def migrate(conn: sqlite3.Connection) -> None:
         raise SchemaVersionError(
             f"database is at schema v{version}; this build understands up to v{latest}"
         )
-    while version < latest:
-        conn.executescript(migrations[version])
-        version += 1
-        conn.execute(f"PRAGMA user_version = {version:d}")
-    conn.commit()
+    if version == latest:
+        return
+    previous_isolation = conn.isolation_level
+    conn.isolation_level = None  # manual transaction control below
+    try:
+        while True:
+            conn.execute("BEGIN IMMEDIATE")
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version >= latest:
+                conn.execute("COMMIT")
+                return
+            try:
+                for statement in _statements(migrations[version]):
+                    conn.execute(statement)
+                conn.execute(f"PRAGMA user_version = {version + 1:d}")
+                conn.execute("COMMIT")
+            except sqlite3.Error as exc:
+                conn.execute("ROLLBACK")
+                raise MigrationError(f"migration to schema v{version + 1} failed: {exc}") from exc
+    finally:
+        conn.isolation_level = previous_isolation
 
 
 def _migrations() -> list[str]:
     schema_v1 = (resources.files("raccord.world") / "schema.sql").read_text(encoding="utf-8")
     return [schema_v1]
+
+
+def _statements(script: str) -> list[str]:
+    """Split a SQL script into executable statements.
+
+    ``executescript`` cannot be used inside a transaction (it force-commits),
+    so migration scripts are split with ``sqlite3.complete_statement`` and
+    executed one by one.
+    """
+    statements: list[str] = []
+    buffer = ""
+    for line in script.splitlines(keepends=True):
+        buffer += line
+        if sqlite3.complete_statement(buffer):
+            statements.append(buffer.strip())
+            buffer = ""
+    trailing = [ln for ln in buffer.splitlines() if ln.strip() and not ln.strip().startswith("--")]
+    if trailing:
+        statements.append(buffer.strip())
+    return statements

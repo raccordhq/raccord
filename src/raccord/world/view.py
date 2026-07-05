@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pydantic import JsonValue
 
 from raccord.core.errors import EntityNotFoundError, RaccordError, WorldVersionError
-from raccord.core.hashing import content_hash
+from raccord.core.hashing import canonical_json, content_hash
 from raccord.core.storypos import StoryPos
 from raccord.world.descriptors import Descriptor
 from raccord.world.events import (
@@ -102,16 +102,17 @@ class WorldSnapshot:
         raise EntityNotFoundError(name)
 
     def snapshot_hash(self) -> str:
-        """Content hash of the resolved snapshot (canonical, order-free)."""
+        """Content hash of the resolved snapshot.
+
+        Depends ONLY on resolved content (entities and rules): two histories
+        or two query positions that resolve to the same world hash the same.
+        ``story_pos`` and ``world_version`` are provenance fields, not part
+        of the hash.
+        """
         return content_hash(self._as_dict())
 
     def _as_dict(self) -> dict[str, object]:
         return {
-            "story_pos": str(self.story_pos),
-            "world_version": {
-                "event_count": self.world_version.event_count,
-                "log_hash": self.world_version.log_hash,
-            },
             "entities": [
                 {
                     "entity_id": e.entity_id,
@@ -140,22 +141,44 @@ class WorldSnapshot:
         }
 
 
-def version_of(events: Sequence[WorldEvent]) -> WorldVersion:
-    """World version of an event log: (count, hash of canonical payloads)."""
-    payloads = [event.model_dump(mode="json") for event in events]
-    return WorldVersion(event_count=len(events), log_hash=content_hash(payloads))
+def payload_of(event: WorldEvent) -> str:
+    """Canonical JSON payload of an event — exactly the text the log stores."""
+    return canonical_json(event.model_dump(mode="json")).decode("utf-8")
+
+
+def version_of(payloads: Sequence[str]) -> WorldVersion:
+    """World version of an event log: (count, hash over stored payloads).
+
+    Hashing the stored canonical payload strings — not re-serialized event
+    models — pins a version to the immutable log bytes, so versions recorded
+    in take manifests stay valid even if event models later gain fields.
+    """
+    return WorldVersion(event_count=len(payloads), log_hash=content_hash(list(payloads)))
 
 
 class World:
     """Immutable view over an event log; ``at()`` resolves as-of snapshots."""
 
-    def __init__(self, events: Sequence[WorldEvent]) -> None:
+    def __init__(self, events: Sequence[WorldEvent], payloads: Sequence[str] | None = None) -> None:
+        """Wrap an event log.
+
+        Args:
+            events: The parsed events in append order.
+            payloads: The stored canonical payload strings, parallel to
+                ``events``. Defaults to re-serializing ``events`` (identical
+                bytes for logs written by the current models).
+        """
         self._events = tuple(events)
+        self._payloads = (
+            tuple(payloads) if payloads is not None else tuple(payload_of(e) for e in self._events)
+        )
+        if len(self._payloads) != len(self._events):
+            raise RaccordError("events and payloads must have equal length")
 
     @property
     def head_version(self) -> WorldVersion:
         """Version of the full log this view was built from."""
-        return version_of(self._events)
+        return version_of(self._payloads)
 
     def at(
         self,
@@ -184,7 +207,7 @@ class World:
                     f"log has {len(self._events)}"
                 )
             events = self._events[: world_version.event_count]
-            version = version_of(events)
+            version = version_of(self._payloads[: world_version.event_count])
             if version.log_hash != world_version.log_hash:
                 raise WorldVersionError("event-log hash mismatch for requested version")
         return _fold(events, pos, version)

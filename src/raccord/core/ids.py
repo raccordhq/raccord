@@ -10,7 +10,9 @@ Two id families:
 **Documented exception to invariant I7:** ULID generation draws 80 bits of
 entropy from ``os.urandom`` plus a millisecond wall-clock timestamp. This is
 the ONLY place library code may use unseeded entropy. Row ids never influence
-compiled conditioning, seeds, or the content of any hashed artifact.
+compiled conditioning content or seed derivation; they DO appear in
+world-scoped hashes (event-log versions, snapshot hashes), where they are
+pinned by the immutable event log — identical logs always hash identically.
 """
 
 import os

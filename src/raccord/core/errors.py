@@ -47,3 +47,7 @@ class EmptyReferencePackError(RaccordError):
 
 class SchemaVersionError(RaccordError):
     """The database schema version is newer than this build understands."""
+
+
+class MigrationError(RaccordError):
+    """A schema migration step failed and was rolled back."""

@@ -23,7 +23,10 @@ def test_sub_zero_formats_short() -> None:
     assert str(StoryPos(4, 2, 0)) == "4.2"
 
 
-@pytest.mark.parametrize("bad", ["", "4", "4.", ".2", "a.b", "4.2.1.1", "-1.2", "4.2.x"])
+@pytest.mark.parametrize(
+    "bad",
+    ["", "4", "4.", ".2", "a.b", "4.2.1.1", "-1.2", "4.2.x", "4.2\n", " 4.2", "4.2 ", "4 .2"],
+)
 def test_parse_rejects_garbage(bad: str) -> None:
     with pytest.raises(StoryPosError):
         StoryPos.parse(bad)

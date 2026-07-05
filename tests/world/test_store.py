@@ -10,11 +10,17 @@ from raccord.core.errors import (
     EmptyReferencePackError,
     EntityNotFoundError,
     RaccordError,
+    RuleNotFoundError,
     StateNotFoundError,
 )
 from raccord.world.ports import EMBEDDING_KINDS, Embedder, EmbeddingKind
 from raccord.world.store import DEFAULT_STATE_NAME, WorldStore
-from tests.world.fakes import character_descriptor, prop_descriptor
+from tests.world.fakes import (
+    character_descriptor,
+    location_descriptor,
+    prop_descriptor,
+    style_descriptor,
+)
 
 PNG_A = b"png-bytes-front-view"
 PNG_B = b"png-bytes-profile-view"
@@ -102,6 +108,47 @@ def test_rules_fold_into_snapshot(store: WorldStore) -> None:
     assert store.world().at("1.1").rules == ()
 
 
+def test_double_retire_rejected_and_log_stays_foldable(store: WorldStore) -> None:
+    """A second RuleRetired must never reach the append-only log — it would
+    make every future fold raise, permanently poisoning the world view."""
+    rule = store.add_rule("style_lock", {})
+    store.retire_rule(rule)
+    with pytest.raises(RuleNotFoundError):
+        store.retire_rule(rule)
+    assert sum(1 for event in store.events() if event.type == "rule_retired") == 1
+    assert store.world().at("1.1").rules == ()  # world still folds
+
+
+def test_lost_precheck_race_surfaces_as_duplicate_error(tmp_project: Path) -> None:
+    """If another connection wins the name between pre-check and INSERT, the
+    caller must still see DuplicateError, not raw sqlite3.IntegrityError."""
+    with WorldStore(tmp_project) as winner:
+        ids = (f"id-{i:04d}" for i in range(100))
+        fired: list[bool] = []
+
+        def racing_id_factory() -> str:
+            if not fired:  # first call happens after the loser's pre-check
+                fired.append(True)
+                winner.create_entity("Elena", character_descriptor())
+            return next(ids)
+
+        with (
+            WorldStore(tmp_project, id_factory=racing_id_factory) as loser,
+            pytest.raises(DuplicateError),
+        ):
+            loser.create_entity("Elena", character_descriptor())
+
+
+def test_location_and_style_descriptors_round_trip(store: WorldStore) -> None:
+    store.create_entity("Harbor", location_descriptor())
+    store.create_entity("Noir", style_descriptor())
+    snapshot = store.world().at("1.1")
+    assert snapshot.entity("Harbor").descriptor == location_descriptor()
+    assert snapshot.entity("Harbor").kind == "location"
+    assert snapshot.entity("Noir").descriptor == style_descriptor()
+    assert snapshot.entity("Noir").kind == "style"
+
+
 # --- acceptance 4: embedding staleness lifecycle -----------------------------
 
 
@@ -114,6 +161,25 @@ def test_compute_embeddings_fills_all_kinds(store: WorldStore, embedders: Embedd
         assert not rows[kind].stale
         assert rows[kind].model_id == f"fake-{kind}-v1"
         assert rows[kind].vector.dtype == np.float32
+        # single-image pack: stored vector is exactly the embedder's output,
+        # pinning the BLOB round-trip through tobytes/frombuffer
+        assert np.array_equal(rows[kind].vector, embedders[kind].embed_image(PNG_A))
+        assert rows[kind].vector.shape == (16,)
+
+
+def test_multi_image_pack_embeds_as_the_mean(store: WorldStore, embedders: Embedders) -> None:
+    entity, state = _entity_with_pack(store, PNG_A)
+    store.add_reference(entity, state, PNG_B, role="profile")
+    store.compute_embeddings(state, embedders)
+    for kind in EMBEDDING_KINDS:
+        embedder = embedders[kind]
+        expected = np.stack([embedder.embed_image(PNG_A), embedder.embed_image(PNG_B)]).mean(
+            axis=0, dtype=np.float32
+        )
+        stored = store.embeddings_for_state(state)[kind].vector
+        assert stored.shape == (16,)
+        assert np.array_equal(stored, expected)
+        assert not np.array_equal(stored, embedder.embed_image(PNG_A))  # not first-image-only
 
 
 def test_descriptor_edit_marks_stale_and_recompute_clears(

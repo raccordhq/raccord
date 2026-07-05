@@ -60,6 +60,13 @@ def test_unsupported_type_rejected() -> None:
         canonical_json({"x": {1, 2}})
 
 
+def test_unpaired_surrogate_rejected_as_raccord_error() -> None:
+    # os.fsdecode on Windows can yield surrogateescape strings; they must
+    # surface as RaccordError, not UnicodeEncodeError, at the API boundary.
+    with pytest.raises(RaccordError, match="unencodable"):
+        canonical_json({"note": "bad\ud800name"})
+
+
 def test_sha256_hex_known_vector() -> None:
     assert sha256_hex(b"") == hashlib.sha256(b"").hexdigest()
 

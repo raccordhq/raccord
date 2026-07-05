@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from raccord.core.errors import StoryPosError
 
-_STORY_POS_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?$")
+_STORY_POS_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 
 
 @dataclass(frozen=True, order=True, slots=True)
@@ -28,12 +28,12 @@ class StoryPos:
 
     @classmethod
     def parse(cls, text: str) -> "StoryPos":
-        """Parse ``"4.2"`` or ``"4.2.1"``.
+        """Parse ``"4.2"`` or ``"4.2.1"``; surrounding whitespace is rejected.
 
         Raises:
             StoryPosError: If ``text`` is not a valid story position.
         """
-        match = _STORY_POS_RE.match(text)
+        match = _STORY_POS_RE.fullmatch(text)
         if match is None:
             raise StoryPosError(f"invalid story position: {text!r}")
         scene, shot, sub = match.group(1), match.group(2), match.group(3)

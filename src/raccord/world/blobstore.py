@@ -6,8 +6,10 @@ exposes no delete or overwrite operation, and re-putting identical bytes is a
 no-op that returns the same ref.
 """
 
+import itertools
 import os
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +17,10 @@ from raccord.core.errors import BlobNotFoundError, RaccordError
 from raccord.core.ids import content_id
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+# Temp names must be unique per (process, thread, call) so concurrent puts of
+# identical content never share a temp file. A counter, not entropy (I7).
+_TMP_COUNTER = itertools.count()
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +52,9 @@ class BlobStore:
         if path.exists():
             return ref
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp = path.with_name(
+            f"{path.name}.{os.getpid()}.{threading.get_ident()}.{next(_TMP_COUNTER)}.tmp"
+        )
         tmp.write_bytes(data)
         os.replace(tmp, path)
         return ref
