@@ -1,0 +1,32 @@
+{
+  "family": "hunyuan",
+  "template_version": 1,
+  "t2v_template": "hunyuan_t2v",
+  "i2v_template": null,
+  "capabilities": {
+    "reference_budget": 3,
+    "supports_i2v": false,
+    "max_frames": 129,
+    "native_res": [1280, 720]
+  },
+  "sampler": {
+    "steps": 30,
+    "cfg": 6.0,
+    "sampler_name": "euler",
+    "scheduler": "simple",
+    "width": 1280,
+    "height": 720,
+    "frames": 129
+  },
+  "negative_block": "deformed, warped face, extra limbs, inconsistent identity, flicker, watermark, text overlay, low quality",
+  "thresholds": {
+    "identity": 0.64,
+    "appearance": 0.56,
+    "color": 0.8,
+    "style": 0.5,
+    "prop_presence": 0.62,
+    "prop_custody": 0.62,
+    "axis_of_action": 0.7,
+    "geometry": 0.6
+  }
+}

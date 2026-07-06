@@ -1,0 +1,38 @@
+{%- if kind == "character" -%}
+{%- set segs = [
+    ("hair", d.hair.length ~ " " ~ d.hair.style ~ " hair in " ~ d.hair.color_hex),
+    ("eyes", d.eyes ~ " eyes"),
+    ("build", d.build ~ " build"),
+    ("age", "in their " ~ d.age_band),
+    ("skin", d.skin_tone ~ " skin"),
+] -%}
+{%- if d.distinguishing_marks -%}
+{%- set segs = segs + [("marks", "marked by " ~ d.distinguishing_marks | join(" and "))] -%}
+{%- endif -%}
+cinematic portrait of {{ name }} [{{ state_name }}]: {{ segs | promoted(promote) }}
+{%- elif kind == "prop" -%}
+{%- set segs = [
+    ("category", "a " ~ d.category),
+    ("materials", "made of " ~ d.materials | join(" and ")),
+    ("color", "colored " ~ d.color_hex),
+] -%}
+{%- if d.distinguishing -%}
+{%- set segs = segs + [("details", "with " ~ d.distinguishing | join(" and "))] -%}
+{%- endif -%}
+{{ name }}, {{ segs | promoted(promote) }}
+{%- elif kind == "location" -%}
+{%- set segs = [
+    ("palette", "a palette of " ~ d.palette | join(" and ")),
+    ("lighting", "lit " ~ d.lighting_default),
+] -%}
+set in {{ name }}, {{ segs | promoted(promote) }}
+{%- elif kind == "style" -%}
+{%- set segs = [
+    ("medium", "rendered as " ~ d.medium),
+    ("palette", "graded toward " ~ d.palette | join(" and ")),
+    ("grain", d.grain ~ " grain"),
+    ("lens", "shot with " ~ d.lens_language),
+] -%}
+in the {{ name }} style, {{ segs | promoted(promote) }}
+{%- endif -%}
+{%- if carrying %}; {{ carrying | join("; ") }}{% endif -%}

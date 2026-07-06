@@ -1,0 +1,32 @@
+{
+  "family": "ltx2",
+  "template_version": 1,
+  "t2v_template": "ltx2_t2v",
+  "i2v_template": "ltx2_i2v",
+  "capabilities": {
+    "reference_budget": 2,
+    "supports_i2v": true,
+    "max_frames": 121,
+    "native_res": [1216, 704]
+  },
+  "sampler": {
+    "steps": 28,
+    "cfg": 3.0,
+    "sampler_name": "euler",
+    "scheduler": "ltxv",
+    "width": 1216,
+    "height": 704,
+    "frames": 121
+  },
+  "negative_block": "worst quality, inconsistent motion, blurry, jittery, distorted, flicker, identity drift",
+  "thresholds": {
+    "identity": 0.6,
+    "appearance": 0.52,
+    "color": 0.78,
+    "style": 0.5,
+    "prop_presence": 0.6,
+    "prop_custody": 0.6,
+    "axis_of_action": 0.7,
+    "geometry": 0.6
+  }
+}

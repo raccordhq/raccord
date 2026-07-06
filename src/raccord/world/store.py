@@ -122,7 +122,12 @@ class RuleRow:
 
 @dataclass(frozen=True, slots=True)
 class RegistryRow:
-    """One pinned model in the registry (weights identified by content hash)."""
+    """One pinned model in the registry (weights identified by content hash).
+
+    ``source_path`` is where ``model scan`` found the weight file (M8);
+    ``None`` for rows registered without one — ``model verify`` reports
+    those as unverifiable.
+    """
 
     model_id: str
     family: str
@@ -132,6 +137,7 @@ class RegistryRow:
     entity_id: str | None
     weight: float
     capabilities: dict[str, JsonValue]
+    source_path: str | None = None
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -870,13 +876,15 @@ class WorldStore:
         entity_id: str | None = None,
         weight: float = 1.0,
         capabilities: Mapping[str, JsonValue] | None = None,
+        source_path: str | None = None,
     ) -> str:
         """Register a model (checkpoint/vae/text_encoder/lora/embedding).
 
         Weights are always pinned: ``content_hash`` must be a hex sha256 at
         registration time, and one (family, role, name, entity binding) can
         only be registered once — a silent same-name re-registration would
-        make take manifests ambiguous (I2).
+        make take manifests ambiguous (I2). ``source_path`` records where
+        ``model scan`` found the weight file, for later ``model verify``.
 
         Raises:
             RaccordError: If ``content_hash`` is not a 64-char hex sha256.
@@ -902,32 +910,41 @@ class WorldStore:
         with self._conn:
             self._conn.execute(
                 "INSERT INTO model_registry "
-                "(id, family, role, content_hash, capabilities, name, entity_id, weight) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (model_id, family, role, content_hash, caps, name, entity_id, weight),
+                "(id, family, role, content_hash, capabilities, name, entity_id, weight, "
+                "source_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    model_id,
+                    family,
+                    role,
+                    content_hash,
+                    caps,
+                    name,
+                    entity_id,
+                    weight,
+                    source_path,
+                ),
             )
         return model_id
+
+    _REGISTRY_COLUMNS = (
+        "id, family, role, content_hash, capabilities, name, entity_id, weight, source_path"
+    )
 
     def registry_rows(self, family: str) -> tuple[RegistryRow, ...]:
         """All registry rows for a model family, in a deterministic order."""
         rows = self._conn.execute(
-            "SELECT id, family, role, content_hash, capabilities, name, entity_id, weight "
-            "FROM model_registry WHERE family = ? ORDER BY role, name, id",
+            f"SELECT {self._REGISTRY_COLUMNS} FROM model_registry "
+            "WHERE family = ? ORDER BY role, name, id",
             (family,),
         ).fetchall()
-        return tuple(
-            RegistryRow(
-                model_id=row["id"],
-                family=row["family"],
-                role=row["role"],
-                name=row["name"],
-                content_hash=row["content_hash"],
-                entity_id=row["entity_id"],
-                weight=row["weight"],
-                capabilities=json.loads(row["capabilities"]),
-            )
-            for row in rows
-        )
+        return tuple(_registry_row(row) for row in rows)
+
+    def all_registry_rows(self) -> tuple[RegistryRow, ...]:
+        """Every registry row across families, in a deterministic order (M8)."""
+        rows = self._conn.execute(
+            f"SELECT {self._REGISTRY_COLUMNS} FROM model_registry ORDER BY family, role, name, id"
+        ).fetchall()
+        return tuple(_registry_row(row) for row in rows)
 
     # -- internals -----------------------------------------------------------
 
@@ -966,6 +983,20 @@ class WorldStore:
         if row["entity_id"] != entity_id:
             raise StateNotFoundError(f"state {state_id!r} does not belong to {entity_id!r}")
         return row
+
+
+def _registry_row(row: sqlite3.Row) -> RegistryRow:
+    return RegistryRow(
+        model_id=row["id"],
+        family=row["family"],
+        role=row["role"],
+        name=row["name"],
+        content_hash=row["content_hash"],
+        entity_id=row["entity_id"],
+        weight=row["weight"],
+        capabilities=json.loads(row["capabilities"]),
+        source_path=row["source_path"],
+    )
 
 
 def _verdict_record(row: sqlite3.Row) -> VerdictRecord:

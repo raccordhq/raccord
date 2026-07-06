@@ -1,6 +1,8 @@
 {
   "family": "wan2.x",
   "template_version": 1,
+  "t2v_template": "wan_t2v",
+  "i2v_template": "wan_i2v",
   "capabilities": {
     "reference_budget": 4,
     "supports_i2v": true,

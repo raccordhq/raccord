@@ -12,9 +12,11 @@ The whole clip derives from the bundle alone (plus blob content), so
 identical bundles produce byte-identical "videos" (I2).
 """
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from raccord.adapters.ports import Job, JobHandle, TakeDraft
+from raccord.adapters.registry import PinnedModel, validate_pins
 from raccord.compile.bundle import bundle_hash
 from raccord.compile.defaults import load_family_defaults
 from raccord.compile.models import CapabilityProfile, ConditioningBundle
@@ -51,15 +53,26 @@ class BlobReader(Protocol):
 class FakeBackend:
     """Render backend that fabricates deterministic synthetic clips."""
 
-    def __init__(self, blobs: BlobReader, gpu_seconds_per_take: float = _DEFAULT_GPU_SECONDS):
+    def __init__(
+        self,
+        blobs: BlobReader,
+        gpu_seconds_per_take: float = _DEFAULT_GPU_SECONDS,
+        *,
+        pinned: Sequence[PinnedModel] | None = None,
+    ):
         """Wire the backend to the project's blob store.
 
         Args:
             blobs: Blob reader for reference images and chain frames.
             gpu_seconds_per_take: Simulated cost reported per collect.
+            pinned: Registry rows to validate bundles against (M8, I2).
+                ``None`` skips the guard so tests and fixtures can build
+                backends without a registry; the CLI always wires the
+                project registry in.
         """
         self._blobs = blobs
         self._gpu_seconds = gpu_seconds_per_take
+        self._pinned = tuple(pinned) if pinned is not None else None
         self._submitted: dict[str, Job] = {}
 
     def capabilities(self) -> CapabilityProfile:
@@ -67,7 +80,16 @@ class FakeBackend:
         return load_family_defaults(FAKE_FAMILY).capabilities
 
     def lower(self, bundle: ConditioningBundle) -> Job:
-        """Deterministically lower a bundle to a synthetic-clip job."""
+        """Deterministically lower a bundle to a synthetic-clip job.
+
+        Raises:
+            UnpinnedModelError: If pins were given and the bundle
+                references an unregistered model (I2).
+            ModelHashMismatchError: If pins were given and a referenced
+                model's registered hash differs (I2).
+        """
+        if self._pinned is not None:
+            validate_pins(bundle, self._pinned)
         clip = self._clip_for(bundle)
         graph = {"backend": FAKE_FAMILY, "clip": encode_clip(clip).decode("utf-8")}
         return Job(

@@ -18,7 +18,18 @@ ALLOWED_LAYER_IMPORTS = {
     "lint": {"world", "core"},
     "repair": {"lint", "world", "core"},
     "report": {"lint", "world", "core"},
-    "cli": {"core", "world", "compile", "adapters", "orchestrate", "lint", "repair", "report"},
+    "export": {"world", "core"},
+    "cli": {
+        "core",
+        "world",
+        "compile",
+        "adapters",
+        "orchestrate",
+        "lint",
+        "repair",
+        "report",
+        "export",
+    },
 }
 
 # I5: heavy ML libraries may only be imported by implementation modules

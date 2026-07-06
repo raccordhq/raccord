@@ -1,0 +1,16 @@
+{
+  "_meta": {"template_id": "ltx2_i2v", "version": 1, "family": "ltx2"},
+  "nodes": {
+    "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "$MODEL_NAME", "weight_hash": "$MODEL_HASH"}},
+    "2": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["1", 1], "text": "$PROMPT"}},
+    "3": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["1", 1], "text": "$NEGATIVE"}},
+    "4": {"class_type": "RaccordLoraStack", "inputs": {"model": ["1", 0], "loras": "$LORAS"}},
+    "5": {"class_type": "RaccordReferencePack", "inputs": {"blob_hashes": "$REFERENCES"}},
+    "6": {"class_type": "LTXVConditioning", "inputs": {"positive": ["2", 0], "negative": ["3", 0], "frame_rate": 24.0}},
+    "11": {"class_type": "RaccordChainImage", "inputs": {"blob_hash": "$CHAIN_IMAGE"}},
+    "7": {"class_type": "LTXVImgToVideo", "inputs": {"image": ["11", 0], "vae": ["1", 2], "width": "$WIDTH", "height": "$HEIGHT", "length": "$FRAMES", "batch_size": 1}},
+    "8": {"class_type": "KSampler", "inputs": {"model": ["4", 0], "positive": ["6", 0], "negative": ["6", 1], "latent_image": ["7", 0], "seed": "$SEED", "steps": "$STEPS", "cfg": "$CFG", "sampler_name": "$SAMPLER", "scheduler": "$SCHEDULER", "denoise": 1.0}},
+    "9": {"class_type": "VAEDecode", "inputs": {"samples": ["8", 0], "vae": ["1", 2]}},
+    "10": {"class_type": "SaveWEBM", "inputs": {"images": ["9", 0], "filename_prefix": "raccord"}}
+  }
+}

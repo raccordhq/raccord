@@ -99,10 +99,12 @@ def make_shot(
     )
 
 
-def checkpoint_row(name: str = "wan-base", content_hash: str = "a" * 64) -> RegistryRow:
+def checkpoint_row(
+    name: str = "wan-base", content_hash: str = "a" * 64, family: str = "wan2.x"
+) -> RegistryRow:
     return RegistryRow(
         model_id=f"reg-{name}",
-        family="wan2.x",
+        family=family,
         role="checkpoint",
         name=name,
         content_hash=content_hash,
@@ -117,10 +119,11 @@ def lora_row(
     name: str = "identity-lora",
     weight: float = 0.8,
     content_hash: str = "b" * 64,
+    family: str = "wan2.x",
 ) -> RegistryRow:
     return RegistryRow(
         model_id=f"reg-{name}",
-        family="wan2.x",
+        family=family,
         role="lora",
         name=name,
         content_hash=content_hash,

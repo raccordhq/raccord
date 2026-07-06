@@ -9,6 +9,7 @@ guaranteed project-wide.
 import hashlib
 import json
 import math
+from pathlib import Path
 
 from raccord.core.errors import RaccordError
 
@@ -45,6 +46,23 @@ def canonical_json(obj: object) -> bytes:
 def sha256_hex(data: bytes) -> str:
     """Hex-encoded sha256 of raw bytes."""
     return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
+    """Hex-encoded sha256 of a file's bytes, streamed.
+
+    Weight files run to tens of gigabytes; this never loads one whole.
+
+    Raises:
+        OSError: If the file cannot be read (callers decide how a missing
+            file is reported — for ``model verify`` it is a finding, not a
+            crash).
+    """
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(chunk_size):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def content_hash(obj: object) -> str:

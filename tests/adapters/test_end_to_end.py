@@ -43,7 +43,7 @@ def test_compile_lower_render_persist_round_trip(store: WorldStore) -> None:
     bundle = _compile(store, shot)
 
     client = FakeComfyClient()
-    adapter = ComfyUIAdapter(client)
+    adapter = ComfyUIAdapter(client, pinned=store.registry_rows("wan2.x"))
     job = adapter.lower(bundle)
     draft = adapter.collect(adapter.submit(job))
     manifest = build_manifest(
@@ -102,7 +102,7 @@ def test_chained_shot_lowers_to_i2v(store: WorldStore) -> None:
     shot_id = _toy_world(store)
     shot = store.shot(shot_id)
     bundle = _compile(store, shot)
-    adapter = ComfyUIAdapter(FakeComfyClient())
+    adapter = ComfyUIAdapter(FakeComfyClient(), pinned=store.registry_rows("wan2.x"))
     job = adapter.lower(bundle)
     draft = adapter.collect(adapter.submit(job))
     manifest = build_manifest(

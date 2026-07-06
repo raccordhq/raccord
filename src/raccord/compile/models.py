@@ -74,7 +74,14 @@ class ConditioningBundle(_Frozen):
 
 
 class FamilyDefaults(_Frozen):
-    """Per-model-family defaults shipped as a data file (data/<family>.json)."""
+    """Per-model-family defaults shipped as a data file (data/<family>.json).
+
+    ``t2v_template`` / ``i2v_template`` name the family's ComfyUI workflow
+    templates (M8); routing is data, never a family branch in code. ``None``
+    means the family ships no such template — ``i2v_template: null`` marks
+    an I2V-incapable family, and must agree with
+    ``capabilities.supports_i2v``.
+    """
 
     family: str
     template_version: int
@@ -82,6 +89,8 @@ class FamilyDefaults(_Frozen):
     sampler: SamplerParams
     negative_block: str
     thresholds: dict[str, float]
+    t2v_template: str | None = None
+    i2v_template: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

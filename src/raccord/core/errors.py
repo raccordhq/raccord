@@ -57,5 +57,13 @@ class MissingModelError(RaccordError):
     """A required model is not pinned (by content hash) in the model registry."""
 
 
+class UnpinnedModelError(MissingModelError):
+    """A bundle references a model the registry does not pin (M8, I2)."""
+
+
+class ModelHashMismatchError(RaccordError):
+    """A bundle pins a model at a hash the registry no longer records (M8, I2)."""
+
+
 class UnknownModelFamilyError(RaccordError):
     """No defaults/template exist for the requested model family."""

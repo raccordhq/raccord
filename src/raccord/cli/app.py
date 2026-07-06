@@ -30,8 +30,10 @@ from raccord.compile.contract import build_contract
 from raccord.compile.defaults import load_family_defaults
 from raccord.compile.models import ConditioningBundle, Hardening
 from raccord.core.errors import RaccordError
+from raccord.core.hashing import sha256_file
 from raccord.core.ids import new_ulid
 from raccord.core.storypos import StoryPos
+from raccord.export import DEFAULT_RATE, export_takes
 from raccord.lint.synthetic import synthetic_embedders
 from raccord.orchestrate.ladder import RepairPolicy
 from raccord.orchestrate.queue import JobQueue
@@ -62,6 +64,7 @@ event_app = typer.Typer(no_args_is_help=True, help="Record story-time world even
 shot_app = typer.Typer(no_args_is_help=True, help="Manage shots.")
 take_app = typer.Typer(no_args_is_help=True, help="Accept or override takes.")
 rule_app = typer.Typer(no_args_is_help=True, help="Manage continuity rules (M6).")
+model_app = typer.Typer(no_args_is_help=True, help="Pin and verify model weights (M8).")
 entity_app.add_typer(state_app, name="state")
 entity_app.add_typer(ref_app, name="ref")
 app.add_typer(entity_app, name="entity")
@@ -69,10 +72,13 @@ app.add_typer(event_app, name="event")
 app.add_typer(shot_app, name="shot")
 app.add_typer(take_app, name="take")
 app.add_typer(rule_app, name="rule")
+app.add_typer(model_app, name="model")
 
 _DESCRIPTOR = TypeAdapter[Descriptor](Descriptor)
 
 _PROJECT_OPTION = typer.Option(Path("."), "--project", "-p", help="Project directory.")
+
+_EXPORT_DIR_OPTION = typer.Option(..., "--dir", "-d", help="Output directory.")
 
 
 @contextmanager
@@ -442,6 +448,145 @@ def _timeline_entries(store: WorldStore) -> list[tuple[StoryPos, int, str]]:
     return entries
 
 
+MODEL_ROLES = ("checkpoint", "lora", "vae", "text_encoder")
+
+_WEIGHT_SUFFIXES = frozenset({".safetensors", ".ckpt", ".pt", ".pth", ".gguf", ".onnx", ".bin"})
+
+# ComfyUI-style weights layout: the subdirectory names a file's role
+_ROLE_BY_DIR = {
+    "checkpoints": "checkpoint",
+    "diffusion_models": "checkpoint",
+    "unet": "checkpoint",
+    "loras": "lora",
+    "vae": "vae",
+    "text_encoders": "text_encoder",
+    "clip": "text_encoder",
+}
+
+
+def _infer_role(root: Path, file: Path) -> str:
+    for parent in file.parents:
+        if parent == root:
+            break
+        mapped = _ROLE_BY_DIR.get(parent.name.lower())
+        if mapped is not None:
+            return mapped
+    raise RaccordError(
+        f"cannot infer a role for {file.name} from its directory layout; use "
+        "ComfyUI-style subdirectories (checkpoints/, loras/, vae/, text_encoders/) "
+        "or pass --role explicitly"
+    )
+
+
+@model_app.command("scan")
+def model_scan(
+    directory: Path,
+    family: str = typer.Option(..., help="Model family to pin under (e.g. wan2.x)."),
+    role: str | None = typer.Option(
+        None, help="checkpoint | lora | vae | text_encoder (default: infer from subdirectory)."
+    ),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Pin every weight file under DIRECTORY by content hash (I2).
+
+    Already-pinned files are reported unchanged; a pinned file whose bytes
+    changed is flagged as drift and NEVER silently re-pinned.
+    """
+    with _guard():
+        if role is not None and role not in MODEL_ROLES:
+            raise RaccordError(f"unknown role {role!r}; expected one of {list(MODEL_ROLES)}")
+        if not directory.is_dir():
+            raise RaccordError(f"{directory} is not a directory")
+        files = sorted(
+            path
+            for path in directory.rglob("*")
+            if path.is_file() and path.suffix.lower() in _WEIGHT_SUFFIXES
+        )
+        if not files:
+            typer.echo(f"no weight files found under {directory}")
+            return
+        pinned = unchanged = 0
+        drifted: list[str] = []
+        with WorldStore(project) as store:
+            existing = {
+                (row.role, row.name): row
+                for row in store.registry_rows(family)
+                if row.entity_id is None
+            }
+            for file in files:
+                file_role = role if role is not None else _infer_role(directory, file)
+                digest = sha256_file(file)
+                current = existing.get((file_role, file.name))
+                if current is None:
+                    store.register_model(
+                        family, file_role, file.name, digest, source_path=str(file.resolve())
+                    )
+                    pinned += 1
+                    typer.echo(f"pinned     {file_role:<13} {file.name}  {digest[:12]}")
+                elif current.content_hash == digest:
+                    unchanged += 1
+                    typer.echo(f"unchanged  {file_role:<13} {file.name}")
+                else:
+                    drifted.append(file.name)
+                    typer.echo(
+                        f"drift      {file_role:<13} {file.name}: registry pins "
+                        f"{current.content_hash[:12]}, file now hashes {digest[:12]}"
+                    )
+        typer.echo(f"pinned {pinned}, unchanged {unchanged}, drift {len(drifted)}")
+        if drifted:
+            raise RaccordError(
+                f"{len(drifted)} weight file(s) drifted from their pinned hashes; a pin is "
+                "never silently replaced (I2) — restore the files or investigate tampering"
+            )
+
+
+@model_app.command("list")
+def model_list(project: Path = _PROJECT_OPTION) -> None:
+    """List every pinned model: family, role, name, hash, source path."""
+    with _guard(), WorldStore(project) as store:
+        rows = store.all_registry_rows()
+        if not rows:
+            typer.echo("no models registered")
+            return
+        for row in rows:
+            source = row.source_path if row.source_path is not None else "-"
+            typer.echo(
+                f"{row.family:<10} {row.role:<13} {row.name:<36} {row.content_hash[:12]}  {source}"
+            )
+
+
+@model_app.command("verify")
+def model_verify(project: Path = _PROJECT_OPTION) -> None:
+    """Re-hash every pinned weight file and flag drift (I2)."""
+    with _guard(), WorldStore(project) as store:
+        rows = store.all_registry_rows()
+        if not rows:
+            typer.echo("no models registered")
+            return
+        drift: list[str] = []
+        missing: list[str] = []
+        for row in rows:
+            label = f"{row.family}/{row.role}/{row.name}"
+            if row.source_path is None:
+                typer.echo(f"unverifiable  {label} (registered without a source path)")
+                continue
+            path = Path(row.source_path)
+            if not path.is_file():
+                missing.append(label)
+                typer.echo(f"missing       {label}: {row.source_path}")
+                continue
+            digest = sha256_file(path)
+            if digest == row.content_hash:
+                typer.echo(f"ok            {label}")
+            else:
+                drift.append(label)
+                typer.echo(
+                    f"drift         {label}: pinned {row.content_hash[:12]}, file now {digest[:12]}"
+                )
+        if drift or missing:
+            raise RaccordError(f"model verify failed: {len(drift)} drifted, {len(missing)} missing")
+
+
 @app.command()
 def render(
     pattern: str = typer.Argument("*"),
@@ -479,6 +624,32 @@ def report(project: Path = _PROJECT_OPTION) -> None:
     with _guard(), WorldStore(project) as store:
         index = build_report(store, Path(project) / "report")
     typer.echo(str(index))
+
+
+@app.command()
+def export(
+    pattern: str = typer.Argument("*"),
+    fmt: str = typer.Option("otio", "--format", "-f", help="otio | edl | fcpxml"),
+    out: Path = _EXPORT_DIR_OPTION,
+    fps: float = typer.Option(
+        DEFAULT_RATE, help="Timeline frame rate (EDL requires an SMPTE rate)."
+    ),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Export accepted takes (story order) as media files + an NLE timeline.
+
+    Shots without an accepted take become labeled gaps in the timeline and
+    are listed in the export report (M8).
+    """
+    with _guard(), WorldStore(project) as store:
+        result = export_takes(store, pattern, fmt, out, rate=fps)
+        typer.echo(f"exported {len(result.clips)} clip(s) to {result.timeline_path}")
+        for clip in result.clips:
+            typer.echo(f"  {clip.story_pos}: media/{clip.media_name}.mp4 [{clip.classification}]")
+        if result.gaps:
+            typer.echo(f"gaps ({len(result.gaps)} shot(s) without an accepted take):")
+            for gap in result.gaps:
+                typer.echo(f"  {gap.story_pos}: {gap.reason}")
 
 
 @app.command()

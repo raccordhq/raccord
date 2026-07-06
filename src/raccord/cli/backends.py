@@ -75,7 +75,9 @@ def wire_backend(name: str, store: WorldStore) -> BackendWiring:
     if name == "fake":
         _ensure_fake_checkpoint(store)
         return BackendWiring(
-            backend=AdapterBackend(FakeBackend(store.blobs)),
+            backend=AdapterBackend(
+                FakeBackend(store.blobs, pinned=store.registry_rows(FAKE_FAMILY))
+            ),
             verifier=SyntheticVerifier(store),
             family=FAKE_FAMILY,
             frame_extractor=SyntheticFrameExtractor(),
