@@ -11,17 +11,30 @@ frame index rides in pixel ``(0, 0)``; each face rectangle carries a code
 resolving to its identity vector through the clip's face table.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from io import BytesIO
 
 import numpy as np
 from numpy.typing import NDArray
+from PIL import Image
 
 from raccord.core.clips import SyntheticClip, decode_clip, encode_clip, unit_hash_vector
 from raccord.core.errors import RaccordError
+from raccord.core.ids import BlobRef
+from raccord.core.storypos import StoryPos
+from raccord.lint.appearance import APPEARANCE_CHECK_ID, STYLE_CHECK_ID, AppearanceStyleCheck
 from raccord.lint.color import ColorLightingCheck
 from raccord.lint.identity import IdentityCheck
 from raccord.lint.index import StoreIndex
-from raccord.lint.models import Box, ContractView, Verdict
+from raccord.lint.models import (
+    Box,
+    ContractView,
+    ObligationView,
+    Verdict,
+    split_subject,
+)
+from raccord.lint.props import PROP_PRESENCE_CHECK_ID, PropPresenceCheck
 from raccord.lint.scoring import TailStabilityScorer
 from raccord.lint.verdict import VerdictEngine
 from raccord.world.ports import EMBEDDING_KINDS, Embedder, EmbeddingKind
@@ -127,6 +140,83 @@ class SyntheticFaceEmbedder:
         return np.asarray(self._by_code[code], dtype=np.float32)
 
 
+class SyntheticObjectDetector:
+    """Clip-driven object detector: painted identity vectors → labels (M5).
+
+    A face rectangle "matches" a query label when its painted identity
+    vector is exactly one the label's reference pack would paint — the
+    synthetic analogue of an open-vocabulary detector recognizing a subject
+    it was shown pictures of. Labels with no known pack never match.
+    """
+
+    def __init__(
+        self,
+        clip: SyntheticClip,
+        expected_by_label: Mapping[str, frozenset[tuple[float, ...]]],
+    ) -> None:
+        """Wire the detector to the clip and the per-label expected vectors."""
+        self._clip = clip
+        self._expected = expected_by_label
+
+    def detect(self, frame: NDArray[np.uint8], labels: Sequence[str]) -> tuple[Box, ...]:
+        """Boxes whose painted identity belongs to a queried label's pack.
+
+        Raises:
+            RaccordError: If the frame carries no synthetic index marker.
+        """
+        marker = frame[0, 0]
+        if int(marker[2]) != _INDEX_BLUE:
+            raise RaccordError("frame carries no synthetic index marker")
+        idx = int(marker[0]) + (int(marker[1]) << 8)
+        wanted: set[tuple[float, ...]] = set()
+        for label in labels:
+            wanted.update(self._expected.get(label, frozenset()))
+        boxes = [
+            Box(f.x0, f.y0, f.x1, f.y1) for f in self._clip.frames[idx].faces if f.vector in wanted
+        ]
+        return tuple(sorted(boxes, key=lambda b: (b.x0, b.y0)))
+
+
+class SyntheticAppearanceEmbedder:
+    """Clip-driven appearance embedder: crop marker → painted appearance (M5).
+
+    World-side counterpart: ``SyntheticEmbedder("appearance")`` — the fake
+    backend paints each subject's appearance as the same salted unit-hash of
+    its reference blob, so canon and observation agree by construction.
+    """
+
+    def __init__(self, clip: SyntheticClip) -> None:
+        """Index painted appearance vectors by the clip's face codes."""
+        codes = _face_table(clip)
+        by_code: dict[int, tuple[float, ...]] = {}
+        for frame in clip.frames:
+            for face in frame.faces:
+                by_code.setdefault(codes[face.vector], face.appearance)
+        self._by_code = by_code
+
+    @property
+    def model_id(self) -> str:
+        """Provenance identifier."""
+        return "synthetic-appearance-v1"
+
+    def embed_image(self, png_bytes: bytes) -> NDArray[np.float32]:
+        """Appearance vector encoded by the crop's corner marker.
+
+        Raises:
+            RaccordError: If the bytes are not a synthetic subject crop (the
+                synthetic pipeline serves no full-frame style embeddings).
+        """
+        array = np.asarray(Image.open(BytesIO(png_bytes)).convert("RGB"), dtype=np.uint8)
+        corner = array[0, 0]
+        if int(corner[2]) != _FACE_BLUE:
+            raise RaccordError("bytes are not a synthetic subject crop")
+        code = int(corner[0]) + (int(corner[1]) << 8)
+        appearance = self._by_code.get(code, ())
+        if not appearance:
+            raise RaccordError("subject crop carries no painted appearance vector")
+        return np.asarray(appearance, dtype=np.float32)
+
+
 class SyntheticEmbedder:
     """World-side reference embedder for the synthetic pipeline.
 
@@ -177,15 +267,31 @@ def tail_scorer_for(video_bytes: bytes, count: int = 8) -> TailStabilityScorer:
     return TailStabilityScorer.from_tail(pairs)
 
 
+@dataclass(frozen=True, slots=True)
+class _FilteredContract:
+    """A ContractView with a subset of obligations (structural, in-layer)."""
+
+    shot_id: str
+    story_pos: StoryPos
+    obligations: tuple[ObligationView, ...]
+
+
 class SyntheticVerifier:
-    """Runs the M3 check suite over a synthetic take (orchestrate Verifier)."""
+    """Runs the check suite over a synthetic take (orchestrate Verifier).
+
+    M5: appearance and prop presence/custody run alongside identity and
+    color. Style obligations stay unchecked here — the synthetic pipeline
+    paints no frame-wide look to embed (fixture-driven lint tests cover the
+    style path); the appearance check therefore sees a style-filtered view
+    of the contract while the verdict still fuses against the full one.
+    """
 
     def __init__(self, store: WorldStore) -> None:
         """Wire the verifier to the project store (canon, siblings, evidence)."""
         self._store = store
 
     def verify(self, video_bytes: bytes, contract: ContractView) -> Verdict:
-        """Decode, rasterize, run identity + color checks, fuse a verdict."""
+        """Decode, rasterize, run the check suite, fuse a verdict."""
         clip = decode_clip(video_bytes)
         frames = render_frames(clip)
         index = StoreIndex(self._store)
@@ -195,8 +301,72 @@ class SyntheticVerifier:
             evidence_store=self._store.blobs,
         )
         color = ColorLightingCheck(evidence_store=self._store.blobs)
+        expected = self._expected_vectors(contract)
+        detector = SyntheticObjectDetector(clip, expected)
+        appearance = AppearanceStyleCheck(
+            detector,
+            SyntheticAppearanceEmbedder(clip),
+            evidence_store=self._store.blobs,
+        )
+        props = PropPresenceCheck(detector, evidence_store=self._store.blobs)
+        servable = _FilteredContract(
+            shot_id=contract.shot_id,
+            story_pos=contract.story_pos,
+            obligations=tuple(
+                obligation
+                for obligation in contract.obligations
+                if obligation.check_id != STYLE_CHECK_ID
+                and not self._unpaintable(obligation, expected)
+            ),
+        )
         results = [
             *identity.run(frames, contract, index),
             *color.run(frames, contract, index),
+            *appearance.run(frames, servable, index),
+            *props.run(frames, servable, index),
         ]
         return VerdictEngine().fuse(results, contract)
+
+    @staticmethod
+    def _unpaintable(
+        obligation: ObligationView, expected: Mapping[str, frozenset[tuple[float, ...]]]
+    ) -> bool:
+        """Presence obligations of subjects the fake backend never paints.
+
+        A prop without a reference pack cannot appear in a synthetic clip at
+        all — judging it missing would blame the take for a world gap, so
+        the obligation surfaces as ``unchecked`` instead.
+        """
+        if obligation.check_id != PROP_PRESENCE_CHECK_ID:
+            return False
+        label = obligation.params.get("label")
+        return not isinstance(label, str) or not expected.get(label)
+
+    def _expected_vectors(self, contract: ContractView) -> dict[str, frozenset[tuple[float, ...]]]:
+        """Per-label identity vectors a subject's reference pack paints.
+
+        Labels compiled into appearance/presence obligations map to the
+        subject state's reference blobs, hashed exactly like the fake
+        backend paints faces. Custody labels with no obligated state (a
+        prop banished from the scene) map to nothing and never match.
+        """
+        snapshot = self._store.world().at(contract.story_pos)
+        states = {state.state_id: state for entity in snapshot.entities for state in entity.states}
+        expected: dict[str, frozenset[tuple[float, ...]]] = {}
+        for obligation in contract.obligations:
+            if obligation.check_id not in (APPEARANCE_CHECK_ID, PROP_PRESENCE_CHECK_ID):
+                continue
+            if obligation.subject_kind != "entity_state":
+                continue
+            label = obligation.params.get("label")
+            if not isinstance(label, str):
+                continue
+            state = states.get(split_subject(obligation.subject_id)[1])
+            if state is None:
+                continue
+            vectors = frozenset(
+                unit_hash_vector(self._store.blobs.get(BlobRef(ref.blob_ref)))
+                for ref in state.references
+            )
+            expected[label] = vectors
+        return expected

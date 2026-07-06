@@ -21,6 +21,8 @@
     "identity": 0.62,
     "appearance": 0.55,
     "color": 0.8,
-    "style": 0.5
+    "style": 0.5,
+    "prop_presence": 0.6,
+    "prop_custody": 0.6
   }
 }

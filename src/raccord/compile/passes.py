@@ -96,25 +96,53 @@ def resolve_adapters(
     return tuple(sorted(pins, key=lambda pin: (pin.role, pin.entity_id or "", pin.name)))
 
 
+CHAIN_TAIL_CANDIDATES = 8
+"""Trailing parent-take frames considered as chain-frame candidates."""
+
+
+def chain_candidate_order(scores: Sequence[float]) -> tuple[int, ...]:
+    """Candidate frame indices best-first: score descending, ties to the later frame.
+
+    The single ranking both :func:`chain_policy` and the M5 ladder's
+    chain-frame substitution consult, so "rank k" means the same frame on
+    both sides.
+    """
+    return tuple(sorted(range(len(scores)), key=lambda i: (scores[i], i), reverse=True))
+
+
 def chain_policy(
     video_bytes: bytes,
     extractor: FrameExtractor,
     scorer: FrameScorer | None,
-    last_n: int = 8,
+    last_n: int = CHAIN_TAIL_CANDIDATES,
+    rank: int = 0,
 ) -> tuple[bytes, int, bool]:
     """Pass 5: choose the chain frame from a parent take's trailing frames.
 
     Returns ``(frame_bytes, offset_from_end, scored)``. With a scorer the
-    highest-scoring frame wins (ties go to the later frame); without one the
-    last frame is used and flagged unscored (M3 brings real scores).
+    ``rank``-th best frame wins (rank 0 = highest score, ties go to the
+    later frame) — ranks above 0 are the M5 ladder's chain-frame
+    substitution; without a scorer the last frame is used and flagged
+    unscored.
+
+    Raises:
+        RaccordError: If the extractor yields nothing, a non-zero rank is
+            requested without a scorer, or ``rank`` exhausts the candidates.
     """
     frames = list(extractor.extract_last_frames(video_bytes, last_n))
     if not frames:
         raise RaccordError("frame extractor returned no frames")
     if scorer is None:
+        if rank != 0:
+            raise RaccordError("chain-frame substitution requires a frame scorer")
         return frames[-1], 0, False
     scores = [scorer.score_frame(frame) for frame in frames]
-    best = max(range(len(frames)), key=lambda i: (scores[i], i))
+    order = chain_candidate_order(scores)
+    if not 0 <= rank < len(order):
+        raise RaccordError(
+            f"chain rank {rank} exhausts the {len(order)} tail candidate(s) of the parent take"
+        )
+    best = order[rank]
     return frames[best], len(frames) - 1 - best, True
 
 

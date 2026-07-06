@@ -19,6 +19,7 @@ from raccord.world.store import RegistryRow, TakeRecord
 from raccord.world.view import WorldSnapshot
 from tests.compile.fakes import (
     FakeFrameExtractor,
+    FakeFrameScorer,
     checkpoint_row,
     entity_snapshot,
     lora_row,
@@ -192,6 +193,55 @@ def test_chain_fallback_recorded_as_unscored(tmp_path: Path) -> None:
     # the chosen frame landed in the blob store
     expected = FakeFrameExtractor().extract_last_frames(PARENT_VIDEO, 8)[-1]
     assert BlobStore(tmp_path).get(bundle.chain_frame.blob) == expected
+
+
+def test_chain_rank_changes_only_the_chain_frame(tmp_path: Path) -> None:
+    """M5 acceptance: same attempt, next-best rank ⇒ bundle differs ONLY in chain_frame."""
+    pos = StoryPos(4, 2)
+    world = snapshot_for([entity_snapshot("e1", "Elena", character_descriptor())], pos)
+    defaults = load_family_defaults("wan2.x")
+    parent = TakeRecord("take-parent", "shot-0", {}, BlobRef(content_id(PARENT_VIDEO)))
+
+    def compile_at(rank: int) -> ConditioningBundle:
+        return compile_bundle(
+            project_id="demo",
+            shot=make_shot(["e1"], pos, parent_shot="shot-0"),
+            world=world,
+            profile=defaults.capabilities,
+            defaults=defaults,
+            registry=(checkpoint_row(),),
+            attempt=3,
+            blobs=BlobStore(tmp_path),
+            parent_take=parent,
+            parent_video=PARENT_VIDEO,
+            frame_extractor=FakeFrameExtractor(),
+            frame_scorer=FakeFrameScorer(),
+            chain_rank=rank,
+        )
+
+    rank0, rank1 = compile_at(0), compile_at(1)
+    assert rank0.chain_frame != rank1.chain_frame
+    assert bundle_hash(rank0) != bundle_hash(rank1)
+    assert rank0.seed == rank1.seed  # same attempt: the seed must not move
+    a, b = rank0.model_dump(mode="json"), rank1.model_dump(mode="json")
+    assert {key for key in a if a[key] != b[key]} == {"chain_frame"}
+
+
+def test_chain_rank_without_parent_rejected() -> None:
+    pos = StoryPos(1, 1)
+    world = snapshot_for([entity_snapshot("e1", "Elena", character_descriptor())], pos)
+    defaults = load_family_defaults("wan2.x")
+    with pytest.raises(RaccordError, match="no parent"):
+        compile_bundle(
+            project_id="demo",
+            shot=make_shot(["e1"], pos),
+            world=world,
+            profile=defaults.capabilities,
+            defaults=defaults,
+            registry=(checkpoint_row(),),
+            attempt=1,
+            chain_rank=1,
+        )
 
 
 def test_chain_provenance_is_verified(tmp_path: Path) -> None:

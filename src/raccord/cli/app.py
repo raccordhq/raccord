@@ -25,6 +25,7 @@ from raccord.cli.config import (
     write_config,
 )
 from raccord.compile.bundle import bundle_hash, compile_bundle
+from raccord.compile.calibration import project_thresholds
 from raccord.compile.contract import build_contract
 from raccord.compile.defaults import load_family_defaults
 from raccord.compile.models import ConditioningBundle, Hardening
@@ -166,13 +167,16 @@ def plan(pattern: str = typer.Argument("*"), project: Path = _PROJECT_OPTION) ->
     with _guard(), WorldStore(project) as store:
         config = load_config(project)
         defaults = load_family_defaults(_family_for(config.default_backend))
+        thresholds = project_thresholds(defaults.thresholds, store)
         shots = [s for s in store.list_shots() if fnmatch(str(s.story_pos), pattern)]
         if not shots:
             typer.echo(f"no shots match {pattern!r}")
             return
         world = store.world()
         for shot in shots:
-            contract = build_contract(shot, world.at(shot.story_pos), defaults)
+            contract = build_contract(
+                shot, world.at(shot.story_pos), defaults, thresholds=thresholds
+            )
             typer.echo(contract.render_text())
             typer.echo("")
 
@@ -335,6 +339,8 @@ def _recompile(
         raise RaccordError(f"take {take.take_id!r} has no attempt in its manifest")
     raw_hardening = manifest.get("hardening")
     hardening = Hardening.model_validate(raw_hardening) if raw_hardening is not None else None
+    raw_rank = manifest.get("chain_rank", 0)
+    chain_rank = raw_rank if isinstance(raw_rank, int) else 0
     parent_take = None
     parent_video = None
     chain_source = manifest.get("chain_source_take")
@@ -360,6 +366,7 @@ def _recompile(
             wiring.frame_scorer_factory(parent_video) if parent_video is not None else None
         ),
         hardening=hardening,
+        chain_rank=chain_rank,
     )
 
 

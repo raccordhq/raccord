@@ -112,7 +112,13 @@ class FakeBackend:
                 f"bundle carries {len(bundle.references)}"
             )
         faces = tuple(
-            SyntheticFace(*_FACE_SLOTS[i], vector=unit_hash_vector(self._blobs.get(ref)))
+            SyntheticFace(
+                *_FACE_SLOTS[i],
+                vector=unit_hash_vector(self._blobs.get(ref)),
+                # same salt the synthetic 'appearance' reference embedder uses,
+                # so canon and painted look agree by construction (M5)
+                appearance=unit_hash_vector(b"appearance:" + self._blobs.get(ref)),
+            )
             for i, ref in enumerate(bundle.references)
         )
         seed = bundle.seed

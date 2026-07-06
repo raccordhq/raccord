@@ -25,6 +25,7 @@ from raccord.world.store import TakeRecord, WorldStore
 from raccord.world.view import WorldVersion
 from tests.orchestrate.fakes import (
     AdapterRenderBackend,
+    ChainSeamBackend,
     DriftingBackend,
     ExplodingBackend,
     FlakyFirstRenderBackend,
@@ -300,6 +301,84 @@ def test_ladder_reseeds_hardens_then_needs_human(store: WorldStore, tmp_project:
         assert last_verdicts[-1].diagnosis.startswith("needs_human:")
         verify_jobs = [j for j in queue.jobs_for_shot(shot_id) if j.kind == "verify"]
         assert verify_jobs[-1].outcome == "needs_human"
+
+
+def test_ladder_step3_substitutes_the_chain_frame(store: WorldStore, tmp_project: Path) -> None:
+    """M5 acceptance: chained shot + poor parent tail → next-best chain frame.
+
+    Attempts 1–3 chain on the rank-0 frame and keep failing; once attempts
+    are exhausted, step 3 re-enqueues at the SAME attempt with rank 1 and
+    the take passes. The substituted bundle keeps the failing take's seed
+    and hardening — it differs only in the chain frame.
+    """
+    entity = _add_elena(store)
+    parent = store.add_shot("4.1", [entity], "wide")
+    child = store.add_shot("4.2", [entity], "close", parent_shot=parent)
+    with JobQueue(tmp_project) as queue:
+        backend = ChainSeamBackend(FakeBackend(store.blobs), parent_pos="4.1")
+        orchestrator = _orchestrator(store, queue, backend=backend)
+        orchestrator.plan_shots([parent, child])
+        report = orchestrator.run_batch()
+
+        assert report.needs_human == [] and report.failed_jobs == []
+        assert report.ladder_retries == 3  # re-seed, harden, substitute
+
+        takes = store.takes_for_shot(child)
+        assert [t.manifest["attempt"] for t in takes] == [1, 2, 3, 3]
+        assert [t.manifest["chain_rank"] for t in takes] == [0, 0, 0, 1]
+        classifications = [store.verdicts_for_take(t.take_id)[-1].classification for t in takes]
+        assert classifications == ["repairable", "repairable", "repairable", "pass"]
+
+        # same attempt + same hardening: the retry differed only in chain_frame
+        seam_take, substituted = takes[2], takes[3]
+        assert substituted.manifest["seed"] == seam_take.manifest["seed"]
+        assert substituted.manifest["hardening"] == seam_take.manifest["hardening"]
+        assert substituted.manifest["bundle_hash"] != seam_take.manifest["bundle_hash"]
+
+        # and it really chained on a different parent frame
+        seam_frame = decode_clip(store.blobs.get(seam_take.output_blob)).frames[0]
+        substituted_frame = decode_clip(store.blobs.get(substituted.output_blob)).frames[0]
+        assert substituted_frame != seam_frame
+
+        outcomes = [j.outcome for j in queue.jobs_for_shot(child) if j.kind == "verify"]
+        assert "repairable: chain frame substituted" in outcomes
+
+
+def test_calibrated_thresholds_snapshot_into_manifests(
+    store: WorldStore, tmp_project: Path
+) -> None:
+    """M5: an override loosens FUTURE takes' thresholds; old snapshots stay put."""
+    entity = _add_elena(store)
+    first = store.add_shot("1.1", [entity], "close")
+    second = store.add_shot("1.2", [entity], "close")
+    defaults = load_family_defaults(FAKE_FAMILY)
+    with JobQueue(tmp_project) as queue:
+        orchestrator = _orchestrator(store, queue)
+        orchestrator.plan_shots([first])
+        orchestrator.run_batch()
+        take_1 = _latest_take(store, first)
+        assert take_1.manifest["thresholds"] == defaults.thresholds  # no feedback yet
+
+        # a human overrides a failing identity verdict
+        verdict_id = store.record_verdict(
+            take_1.take_id,
+            "repairable",
+            {"checks": [{"check_id": "identity", "failing_spans": [[2, 8]]}]},
+            "synthetic drift",
+        )
+        store.record_verdict_feedback(verdict_id, "accept", "override: looked fine")
+
+        orchestrator.plan_shots([second])
+        orchestrator.run_batch()
+
+    thresholds = _latest_take(store, second).manifest["thresholds"]
+    assert isinstance(thresholds, dict)
+    assert thresholds["identity"] == pytest.approx(defaults.thresholds["identity"] - 0.02)
+    assert thresholds["color"] == defaults.thresholds["color"]
+    # the first take's snapshot is untouched: old verdicts stay interpretable
+    stored = store.take(take_1.take_id).manifest["thresholds"]
+    assert isinstance(stored, dict)
+    assert stored["identity"] == defaults.thresholds["identity"]
 
 
 def test_gpu_minute_budget_exhausts_before_max_attempts(

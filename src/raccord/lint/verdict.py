@@ -4,9 +4,10 @@ Classification rules (thresholds come from the contract's obligations):
 
 - ``fail``: some obligation fails and the fault is not repairable.
 - ``repairable``: EVERY failing obligation is ladder-addressable (identity,
-  color — the faults the M4 escalation ladder can act on) AND its failing
-  spans are localized (below ``max_repairable_fraction`` of the clip).
-  Failing on score alone, with no localizable span, is never repairable.
+  color, appearance, prop presence/custody — the faults the escalation
+  ladder can act on) AND its failing spans are localized (below
+  ``max_repairable_fraction`` of the clip). Failing on score alone, with no
+  localizable span, is never repairable.
 - ``pass_with_warnings``: nothing fails, but some curve dips below its
   threshold for fewer consecutive frames than a span requires (wobble).
 - ``pass``: everything verified within thresholds.
@@ -38,8 +39,13 @@ from raccord.world.store import VerdictClassification, WorldStore
 
 DEFAULT_MAX_REPAIRABLE_FRACTION = 0.25
 
-LADDER_ADDRESSABLE = frozenset({"identity", "color"})
-"""Fault kinds the M4 escalation ladder has a targeted repair for."""
+LADDER_ADDRESSABLE = frozenset({"identity", "color", "appearance", "prop_presence", "prop_custody"})
+"""Fault kinds the escalation ladder has a targeted repair for.
+
+Custody faults re-seed but never drive a hardening hint (their subject is a
+scene, not an entity state); style locks stay non-addressable — a wobbling
+look is not a localized fault the ladder can act on.
+"""
 
 
 @dataclass(frozen=True, slots=True)

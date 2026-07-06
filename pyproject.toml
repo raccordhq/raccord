@@ -20,6 +20,10 @@ ml = [
     "insightface>=0.7",
     "onnxruntime>=1.17",
     "imageio[ffmpeg]>=2.34",
+    # M5: appearance/style embeddings + open-vocabulary prop detection
+    "torch>=2.2",
+    "open-clip-torch>=2.24",
+    "transformers>=4.40",
 ]
 
 [project.scripts]
@@ -58,7 +62,17 @@ explicit_package_bases = true
 [[tool.mypy.overrides]]
 # [ml]-extra libraries ship no type stubs; impl modules behind ports (I5)
 # are the only importers, so Any leakage stays contained.
-module = ["insightface.*", "imageio.*", "onnxruntime.*"]
+module = [
+    "insightface.*",
+    "imageio.*",
+    "onnxruntime.*",
+    "torch.*",
+    "torch",
+    "open_clip.*",
+    "open_clip",
+    "transformers.*",
+    "transformers",
+]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

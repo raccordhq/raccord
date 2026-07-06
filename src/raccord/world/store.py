@@ -698,6 +698,41 @@ class WorldStore:
             for row in rows
         )
 
+    def feedback_history(self) -> tuple[tuple[FeedbackRecord, VerdictRecord], ...]:
+        """Every feedback row joined to its verdict, oldest feedback first.
+
+        The M5 calibration input: the full project accept/override history
+        in the order humans gave it, each row paired with the verdict it
+        judged (classification + per-check scores).
+        """
+        rows = self._conn.execute(
+            "SELECT f.id AS f_id, f.verdict_id AS f_verdict_id, f.action AS f_action, "
+            "f.note AS f_note, f.wallclock AS f_wallclock, "
+            "v.id AS v_id, v.take_id AS v_take_id, v.classification AS v_classification, "
+            "v.scores AS v_scores, v.diagnosis AS v_diagnosis "
+            "FROM verdicts_feedback f JOIN verdicts v ON v.id = f.verdict_id "
+            "ORDER BY f.rowid"
+        ).fetchall()
+        return tuple(
+            (
+                FeedbackRecord(
+                    feedback_id=row["f_id"],
+                    verdict_id=row["f_verdict_id"],
+                    action=row["f_action"],
+                    note=row["f_note"],
+                    wallclock=row["f_wallclock"],
+                ),
+                VerdictRecord(
+                    verdict_id=row["v_id"],
+                    take_id=row["v_take_id"],
+                    classification=row["v_classification"],
+                    scores=json.loads(row["v_scores"]),
+                    diagnosis=row["v_diagnosis"],
+                ),
+            )
+            for row in rows
+        )
+
     def passing_scene_verdicts(
         self, scene: int, exclude_shot_id: str | None = None
     ) -> tuple[VerdictRecord, ...]:

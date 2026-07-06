@@ -117,3 +117,23 @@ def test_passing_scene_verdicts_excludes_the_shot_under_test(store: WorldStore) 
     verdicts = store.passing_scene_verdicts(scene=4, exclude_shot_id=shot_a)
     assert [v.take_id for v in verdicts] == [take_b]
     assert store.passing_scene_verdicts(scene=9) == ()
+
+
+def test_feedback_history_joins_verdicts_oldest_first(store: WorldStore) -> None:
+    """M5 calibration input: the full accept/override history, in human order."""
+    entity = _entity(store)
+    _, take_a = _take(store, entity, "4.1", "a")
+    _, take_b = _take(store, entity, "4.2", "b")
+    verdict_a = store.record_verdict(take_a, "repairable", SCORES, "drift")
+    verdict_b = store.record_verdict(take_b, "pass", {}, "clean")
+    store.record_verdict_feedback(verdict_b, "accept", "")
+    store.record_verdict_feedback(verdict_a, "accept", "override: looked fine")
+
+    history = store.feedback_history()
+    assert [(f.verdict_id, v.classification) for f, v in history] == [
+        (verdict_b, "pass"),
+        (verdict_a, "repairable"),
+    ]
+    assert history[1][0].note == "override: looked fine"
+    assert history[1][1].scores == SCORES
+    assert store.feedback_history() == history  # deterministic replay

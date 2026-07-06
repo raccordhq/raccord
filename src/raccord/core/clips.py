@@ -23,13 +23,18 @@ IDENTITY_DIM = 8
 
 @dataclass(frozen=True, slots=True)
 class SyntheticFace:
-    """One painted face: pixel box plus its identity vector."""
+    """One painted face: pixel box plus its identity vector.
+
+    ``appearance`` (M5) is the subject's appearance vector — what the fake
+    backend "conditioned" the subject's look on — empty for pre-M5 clips.
+    """
 
     x0: int
     y0: int
     x1: int
     y1: int
     vector: tuple[float, ...]
+    appearance: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +76,12 @@ def encode_clip(clip: SyntheticClip) -> bytes:
             {
                 "base_color": list(frame.base_color),
                 "faces": [
-                    {"box": [f.x0, f.y0, f.x1, f.y1], "vector": list(f.vector)} for f in frame.faces
+                    {
+                        "box": [f.x0, f.y0, f.x1, f.y1],
+                        "vector": list(f.vector),
+                        "appearance": list(f.appearance),
+                    }
+                    for f in frame.faces
                 ],
             }
             for frame in clip.frames
@@ -107,6 +117,7 @@ def decode_clip(data: bytes) -> SyntheticClip:
                         x1=int(face["box"][2]),
                         y1=int(face["box"][3]),
                         vector=tuple(float(v) for v in face["vector"]),
+                        appearance=tuple(float(v) for v in face.get("appearance", [])),
                     )
                     for face in item["faces"]
                 ),

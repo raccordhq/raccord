@@ -5,6 +5,12 @@ Imports: world, core.
 """
 
 from raccord.compile.bundle import build_manifest, bundle_hash, compile_bundle
+from raccord.compile.calibration import (
+    CalibrationEvent,
+    calibrated_thresholds,
+    events_from_history,
+    project_thresholds,
+)
 from raccord.compile.contract import build_contract
 from raccord.compile.defaults import load_family_defaults
 from raccord.compile.models import (
@@ -21,6 +27,7 @@ from raccord.compile.models import (
 
 __all__ = [
     "AdapterPin",
+    "CalibrationEvent",
     "CapabilityProfile",
     "ChainFrame",
     "ConditioningBundle",
@@ -32,6 +39,9 @@ __all__ = [
     "build_contract",
     "build_manifest",
     "bundle_hash",
+    "calibrated_thresholds",
     "compile_bundle",
+    "events_from_history",
     "load_family_defaults",
+    "project_thresholds",
 ]

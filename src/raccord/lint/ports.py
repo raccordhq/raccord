@@ -6,7 +6,7 @@ behind the ``[ml]`` extra; tests use deterministic Fakes driven by fixture
 metadata (no GPU, no network).
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Protocol
 
 import numpy as np
@@ -36,6 +36,18 @@ class FaceDetector(Protocol):
 
     def detect(self, frame: NDArray[np.uint8]) -> tuple[Box, ...]:
         """Face boxes in a deterministic order (left-to-right, top-to-bottom)."""
+        ...
+
+
+class ObjectDetector(Protocol):
+    """Open-vocabulary object detection in one frame (Grounding-DINO/OWLv2-class)."""
+
+    def detect(self, frame: NDArray[np.uint8], labels: Sequence[str]) -> tuple[Box, ...]:
+        """Boxes matching any queried label, deterministic order (left-to-right, top-to-bottom).
+
+        Query one label at a time when the caller needs to know which label a
+        box belongs to; the return order promise makes per-label calls stable.
+        """
         ...
 
 

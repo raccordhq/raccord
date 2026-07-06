@@ -39,6 +39,7 @@ def compile_bundle(
     frame_extractor: FrameExtractor | None = None,
     frame_scorer: FrameScorer | None = None,
     hardening: Hardening | None = None,
+    chain_rank: int = 0,
 ) -> ConditioningBundle:
     """Compile one shot's conditioning deterministically (I2, I6).
 
@@ -60,10 +61,15 @@ def compile_bundle(
             subject's identity block and prefer its ``detail`` references.
             Recorded in the take manifest by the orchestrator so rerender
             recompiles faithfully (I2).
+        chain_rank: Ladder step-3 hint (M5): chain on the ``rank``-th best
+            tail candidate instead of the best. The seed is untouched (the
+            attempt stays the same), so the bundle differs from the rank-0
+            bundle only in ``chain_frame``. Recorded in the take manifest
+            like ``hardening``.
 
     Raises:
-        RaccordError: On story-position mismatch (I4) or incomplete
-            chaining inputs.
+        RaccordError: On story-position mismatch (I4), incomplete chaining
+            inputs, or a chain rank given without a parent to chain from.
     """
     resolved = resolve_entities(shot, world)
     identity_blocks = tuple(
@@ -101,7 +107,9 @@ def compile_bundle(
             )
         if not profile.supports_i2v:
             raise RaccordError(f"family {defaults.family!r} does not support I2V chaining")
-        frame, offset, scored = chain_policy(parent_video, frame_extractor, frame_scorer)
+        frame, offset, scored = chain_policy(
+            parent_video, frame_extractor, frame_scorer, rank=chain_rank
+        )
         chain = ChainFrame(
             blob=blobs.put(frame),
             source_take_id=parent_take.take_id,
@@ -112,6 +120,8 @@ def compile_bundle(
         raise RaccordError(
             f"shot chains from {shot.parent_shot!r}; compile requires its accepted parent_take"
         )
+    elif chain_rank != 0:
+        raise RaccordError("chain_rank given but the shot has no parent to chain from")
 
     seed = derive_seed(
         project_id, shot.shot_id, [item.state.state_id for item in resolved], attempt

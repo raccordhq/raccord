@@ -24,7 +24,15 @@ ALLOWED_LAYER_IMPORTS = {
 # behind ports, which live under adapters/ or lint/. Within those layers,
 # ports modules and package inits must stay ML-free — only impl modules
 # may import the real thing.
-HEAVY_ML_MODULES = {"torch", "insightface", "open_clip", "torchvision", "onnxruntime", "imageio"}
+HEAVY_ML_MODULES = {
+    "torch",
+    "insightface",
+    "open_clip",
+    "torchvision",
+    "onnxruntime",
+    "imageio",
+    "transformers",
+}
 HEAVY_ML_ALLOWED_LAYERS = {"adapters", "lint"}
 HEAVY_ML_FORBIDDEN_STEMS = {"ports", "__init__"}
 

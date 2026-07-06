@@ -6,6 +6,7 @@ Imports: world, core. Contracts compiled by L2 are consumed structurally
 behind the ``[ml]`` extra.
 """
 
+from raccord.lint.appearance import AppearanceStyleCheck
 from raccord.lint.color import ColorLightingCheck
 from raccord.lint.features import ColorSignatureEmbedder
 from raccord.lint.identity import IdentityCheck
@@ -20,10 +21,12 @@ from raccord.lint.models import (
     Verdict,
     WorldIndex,
 )
+from raccord.lint.props import PropPresenceCheck
 from raccord.lint.scoring import TailStabilityScorer, tail_stability_scores
 from raccord.lint.verdict import VerdictConfig, VerdictEngine, persist_verdict
 
 __all__ = [
+    "AppearanceStyleCheck",
     "Box",
     "Check",
     "CheckResult",
@@ -33,6 +36,7 @@ __all__ = [
     "ContractView",
     "IdentityCheck",
     "ObligationView",
+    "PropPresenceCheck",
     "StoreIndex",
     "TailStabilityScorer",
     "Verdict",

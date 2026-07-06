@@ -69,7 +69,14 @@ def drift_result(result: RenderResult) -> RenderResult:
             SyntheticFrame(
                 base_color=frame.base_color,
                 faces=tuple(
-                    SyntheticFace(f.x0, f.y0, f.x1, f.y1, _rotate(f.vector, DRIFT_ANGLE))
+                    SyntheticFace(
+                        f.x0,
+                        f.y0,
+                        f.x1,
+                        f.y1,
+                        _rotate(f.vector, DRIFT_ANGLE),
+                        appearance=f.appearance,
+                    )
                     for f in frame.faces
                 ),
             )
@@ -110,6 +117,60 @@ class FlakyFirstRenderBackend(AdapterRenderBackend):
         self._calls += 1
         result = super().render(bundle)
         return drift_result(result) if self._calls == 1 else result
+
+
+CHAIN_GOOD = (40, 80, 120)
+CHAIN_BAD = (200, 40, 40)
+
+
+def flicker_tail(result: RenderResult) -> RenderResult:
+    """Alternate the last 8 frames' base colors: verdict-clean, tail-unstable.
+
+    Faces are untouched (identity and appearance stay canonical, so the
+    verdict passes); only the background alternates, so every tail
+    candidate's stability score is the low cross-color similarity — 'the
+    parent tail scored poorly' without any check failing.
+    """
+    clip = decode_clip(result.video_bytes)
+    frames = list(clip.frames)
+    for offset in range(8):
+        idx = len(frames) - 8 + offset
+        color = CHAIN_GOOD if offset % 2 == 0 else CHAIN_BAD
+        frames[idx] = SyntheticFrame(base_color=color, faces=frames[idx].faces)
+    flickered = encode_clip(SyntheticClip(fps=clip.fps, frames=tuple(frames)))
+    return RenderResult(
+        video_bytes=flickered,
+        gpu_seconds=result.gpu_seconds,
+        backend_graph_hash=result.backend_graph_hash,
+        template_id=result.template_id,
+        template_version=result.template_version,
+    )
+
+
+class ChainSeamBackend(AdapterRenderBackend):
+    """Parent tails flicker; children drift on the first-chosen chain frame.
+
+    The first chain frame the compiler picks (rank 0) is remembered as the
+    bad seam: every child render chained on that exact frame drifts, any
+    other chain frame renders clean — the fault shape M5's ladder step 3
+    (chain-frame substitution) exists to fix.
+    """
+
+    def __init__(self, adapter: FakeBackend, parent_pos: str) -> None:
+        super().__init__(adapter)
+        self._parent_pos = parent_pos
+        self._seam_blob: str | None = None
+
+    def render(self, bundle: ConditioningBundle) -> RenderResult:
+        result = super().render(bundle)
+        if str(bundle.story_pos) == self._parent_pos:
+            return flicker_tail(result)
+        if bundle.chain_frame is None:
+            return result
+        blob = bundle.chain_frame.blob.sha256
+        if self._seam_blob is None:
+            self._seam_blob = blob
+        return drift_result(result) if blob == self._seam_blob else result
 
 
 class ExplodingBackend(AdapterRenderBackend):

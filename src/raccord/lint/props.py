@@ -1,0 +1,185 @@
+"""PropPresenceCheck: contract-obligated props detected (or not) per frame.
+
+Serves ``prop_presence`` obligations of prop entity states (the prop is in
+the shot's entity list, so it must be on screen) and ``prop_custody`` scene
+obligations compiled from world rules (M5). Each frame is scored 1.0 when it
+complies with the obligation — prop detected where it must appear, prop
+absent where custody places it elsewhere — and 0.0 otherwise, so failing
+spans localize exactly where a prop went missing or spawned, and the
+diagnosis names the offending prop and span.
+
+Custody rule params: ``label`` (detector query), optional ``present``
+(default ``True``); ``present: false`` declares the prop must NOT appear in
+the scene — a detection is a spawned prop.
+"""
+
+from collections.abc import Sequence
+
+import numpy as np
+from numpy.typing import NDArray
+
+from raccord.core.errors import RaccordError
+from raccord.core.ids import BlobRef
+from raccord.lint.curves import DEFAULT_MIN_CONSECUTIVE, curve_score, failing_spans
+from raccord.lint.evidence import annotate_frame
+from raccord.lint.models import (
+    Box,
+    CheckResult,
+    ContractView,
+    ObligationView,
+    WorldIndex,
+    detection_label,
+    split_subject,
+    subject_label,
+)
+from raccord.lint.ports import ObjectDetector
+from raccord.world.blobstore import BlobStore
+
+PROP_PRESENCE_CHECK_ID = "prop_presence"
+
+PROP_CUSTODY_CHECK_ID = "prop_custody"
+
+
+class PropPresenceCheck:
+    """Per-prop presence/custody compliance over a take's frames."""
+
+    check_id = PROP_PRESENCE_CHECK_ID
+    needs = frozenset({PROP_PRESENCE_CHECK_ID, PROP_CUSTODY_CHECK_ID})
+
+    def __init__(
+        self,
+        detector: ObjectDetector,
+        *,
+        min_consecutive: int = DEFAULT_MIN_CONSECUTIVE,
+        evidence_store: BlobStore | None = None,
+    ) -> None:
+        """Wire the check to its detection model (I5).
+
+        Args:
+            detector: Open-vocabulary object detector port.
+            min_consecutive: Frames out of compliance before a dip is a span.
+            evidence_store: Blob store for annotated failing frames; omit to
+                skip evidence rendering.
+        """
+        self._detector = detector
+        self._min_consecutive = min_consecutive
+        self._evidence_store = evidence_store
+
+    def run(
+        self,
+        frames: Sequence[NDArray[np.uint8]],
+        contract: ContractView,
+        world: WorldIndex,
+    ) -> tuple[CheckResult, ...]:
+        """Judge prop presence and custody obligations; one result each.
+
+        Raises:
+            RaccordError: If ``frames`` is empty — a zero-frame take cannot
+                be verified and must not silently pass or fail.
+        """
+        if not frames:
+            raise RaccordError("cannot verify a take with no frames")
+        presence = [
+            obligation
+            for obligation in contract.obligations
+            if obligation.check_id == PROP_PRESENCE_CHECK_ID
+            and obligation.subject_kind == "entity_state"
+            and world.entity_kind(split_subject(obligation.subject_id)[0]) == "prop"
+        ]
+        custody = [
+            obligation
+            for obligation in contract.obligations
+            if obligation.check_id == PROP_CUSTODY_CHECK_ID and obligation.subject_kind == "scene"
+        ]
+        if not presence and not custody:
+            return ()
+
+        results = [
+            self._judge(obligation, frames, expected=True, name=subject_label(obligation))
+            for obligation in presence
+        ]
+        results.extend(
+            self._judge(
+                obligation,
+                frames,
+                expected=self._expected(obligation),
+                name=detection_label(obligation),
+            )
+            for obligation in custody
+        )
+        return tuple(results)
+
+    @staticmethod
+    def _expected(obligation: ObligationView) -> bool:
+        value = obligation.params.get("present", True)
+        if not isinstance(value, bool):
+            raise RaccordError(
+                f"prop_custody obligation for scene {obligation.subject_id} carries a "
+                "non-boolean 'present' param"
+            )
+        return value
+
+    def _judge(
+        self,
+        obligation: ObligationView,
+        frames: Sequence[NDArray[np.uint8]],
+        *,
+        expected: bool,
+        name: str,
+    ) -> CheckResult:
+        query = detection_label(obligation)
+        curve = np.zeros(len(frames), dtype=np.float32)
+        boxes: dict[int, Box] = {}
+        for frame_idx, frame in enumerate(frames):
+            detected = self._detector.detect(frame, (query,))
+            if detected:
+                boxes[frame_idx] = max(detected, key=lambda box: box.area)
+            curve[frame_idx] = 1.0 if bool(detected) == expected else 0.0
+        if expected and not boxes:
+            return CheckResult(
+                check_id=obligation.check_id,
+                subject_id=obligation.subject_id,
+                per_frame=curve,
+                score=0.0,
+                failing_spans=((0, len(frames)),),
+                diagnosis=f"missing prop {name}: never detected in {len(frames)} frames",
+            )
+        spans = failing_spans(curve, obligation.threshold, self._min_consecutive)
+        if spans:
+            start, end = spans[0]
+            fault = "missing prop" if expected else "spawned prop"
+            diagnosis = f"{fault} {name} from frame {start} to {end}"
+        elif expected:
+            diagnosis = f"prop present for {name}"
+        else:
+            diagnosis = f"custody respected for {name}"
+        return CheckResult(
+            check_id=obligation.check_id,
+            subject_id=obligation.subject_id,
+            per_frame=curve,
+            score=curve_score(curve),
+            failing_spans=spans,
+            diagnosis=diagnosis,
+            evidence=self._evidence(spans, frames, boxes, expected),
+        )
+
+    def _evidence(
+        self,
+        spans: Sequence[tuple[int, int]],
+        frames: Sequence[NDArray[np.uint8]],
+        boxes: dict[int, Box],
+        expected: bool,
+    ) -> dict[int, BlobRef]:
+        if self._evidence_store is None or not spans:
+            return {}
+        evidence = {}
+        for start, end in spans:
+            frame_idx = start
+            outline: list[Box] = []
+            if not expected:
+                frame_idx = next((idx for idx in range(start, end) if idx in boxes), start)
+                if frame_idx in boxes:
+                    outline = [boxes[frame_idx]]
+            png = annotate_frame(frames[frame_idx], outline)
+            evidence[frame_idx] = self._evidence_store.put(png)
+        return evidence

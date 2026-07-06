@@ -8,7 +8,12 @@ from raccord.core.errors import UnknownModelFamilyError
 from raccord.core.storypos import StoryPos
 from raccord.world.view import RuleSnapshot
 from tests.compile.fakes import entity_snapshot, make_shot, snapshot_for
-from tests.world.fakes import character_descriptor, prop_descriptor, style_descriptor
+from tests.world.fakes import (
+    character_descriptor,
+    location_descriptor,
+    prop_descriptor,
+    style_descriptor,
+)
 
 
 def test_contract_covers_every_entity_state() -> None:
@@ -29,6 +34,69 @@ def test_contract_covers_every_entity_state() -> None:
         assert ("color", subject) in by_subject
     assert ("style", f"e3/{noir.active_state_id}") in by_subject
     assert ("axis_of_action", "4") in by_subject
+
+
+def test_contract_emits_appearance_for_characters_and_props() -> None:
+    """M5: character and prop states owe an appearance obligation; locations don't."""
+    pos = StoryPos(4, 2)
+    elena = entity_snapshot("e1", "Elena", character_descriptor())
+    sword = entity_snapshot("e2", "Sword", prop_descriptor())
+    alley = entity_snapshot("e3", "Alley", location_descriptor())
+    world = snapshot_for([elena, sword, alley], pos)
+    defaults = load_family_defaults("wan2.x")
+
+    contract = build_contract(make_shot(["e1", "e2", "e3"], pos), world, defaults)
+
+    by_subject = {(ob.check_id, ob.subject_id) for ob in contract.obligations}
+    assert ("appearance", f"e1/{elena.active_state_id}") in by_subject
+    assert ("appearance", f"e2/{sword.active_state_id}") in by_subject
+    assert ("appearance", f"e3/{alley.active_state_id}") not in by_subject
+    thresholds = {ob.check_id: ob.threshold for ob in contract.obligations}
+    assert thresholds["appearance"] == defaults.thresholds["appearance"]
+
+
+def test_contract_emits_prop_presence_for_props_only() -> None:
+    """M5: prop states owe a presence obligation carrying the detection label."""
+    pos = StoryPos(4, 2)
+    elena = entity_snapshot("e1", "Elena", character_descriptor())
+    sword = entity_snapshot("e2", "Sword", prop_descriptor())
+    world = snapshot_for([elena, sword], pos)
+    defaults = load_family_defaults("wan2.x")
+
+    contract = build_contract(make_shot(["e1", "e2"], pos), world, defaults)
+
+    by_key = {(ob.check_id, ob.subject_id): ob for ob in contract.obligations}
+    subject = f"e2/{sword.active_state_id}"
+    assert ("prop_presence", subject) in by_key
+    assert ("prop_presence", f"e1/{elena.active_state_id}") not in by_key
+    presence = by_key[("prop_presence", subject)]
+    assert presence.subject_kind == "entity_state"
+    assert presence.params["label"] == "sword"
+    assert presence.threshold == defaults.thresholds["prop_presence"]
+    appearance = by_key[("appearance", subject)]
+    assert appearance.params["label"] == "sword"
+
+
+def test_custody_rule_flows_to_scene_obligation() -> None:
+    """M5: prop_custody rules map to scene obligations with params intact."""
+    pos = StoryPos(4, 2)
+    sword = entity_snapshot("e2", "Sword", prop_descriptor())
+    rule = RuleSnapshot(
+        rule_id="r1",
+        kind="prop_custody",
+        params={"prop": "e2", "label": "sword", "present": False},
+    )
+    world = snapshot_for([sword], pos, rules=[rule])
+    defaults = load_family_defaults("wan2.x")
+
+    contract = build_contract(make_shot(["e2"], pos), world, defaults)
+
+    custody = [ob for ob in contract.obligations if ob.check_id == "prop_custody"]
+    assert len(custody) == 1
+    assert custody[0].subject_kind == "scene"
+    assert custody[0].subject_id == "4"
+    assert custody[0].params == {"prop": "e2", "label": "sword", "present": False}
+    assert custody[0].threshold == defaults.thresholds["prop_custody"]
 
 
 def test_thresholds_come_from_family_defaults() -> None:

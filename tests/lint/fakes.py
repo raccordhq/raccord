@@ -10,20 +10,30 @@ same deterministic space, exactly like a real ArcFace pair would.
 """
 
 import hashlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from io import BytesIO
 
 import numpy as np
 from numpy.typing import NDArray
+from PIL import Image
 
 from raccord.lint.features import COLOR_FEATURE_DIM, color_features
 from raccord.lint.models import Box
 from tests.lint.fixtures import (
     MARKER_BLUE,
+    OBJECT_BLUE,
+    STYLE_BLUE,
     FixtureVideo,
+    canonical_appearance,
     canonical_identity,
+    canonical_style,
+    drifted_appearance,
     drifted_identity,
+    drifted_style,
     face_for_code,
+    object_for_code,
     solid_frame,
+    style_for_code,
 )
 
 
@@ -71,6 +81,52 @@ class FakeFaceEmbedder:
         return drifted_identity(face_id, drift)
 
 
+class FakeObjectDetector:
+    """Recovers labelled object rectangles by scanning object-marker pixels."""
+
+    def detect(self, frame: NDArray[np.uint8], labels: Sequence[str]) -> tuple[Box, ...]:
+        wanted = set(labels)
+        mask = frame[:, :, 2] == OBJECT_BLUE
+        if not mask.any():
+            return ()
+        codes = frame[:, :, 0].astype(np.int32) + (frame[:, :, 1].astype(np.int32) << 8)
+        boxes = []
+        for code in np.unique(codes[mask]):
+            label, _drift = object_for_code(int(code))
+            if label not in wanted:
+                continue
+            ys, xs = np.nonzero(mask & (codes == code))
+            boxes.append(Box(int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
+        return tuple(sorted(boxes, key=lambda b: (b.x0, b.y0)))
+
+
+class FakeAppearanceEmbedder:
+    """Decodes PNG crops/frames back to their drifted appearance/style vectors.
+
+    The check side of the M5 appearance pair: subject crops carry object
+    markers (-> drifted appearance vector), full frames carry the style
+    marker pixel at (0, 0) (-> drifted style vector). The world side is
+    ``FakeReferenceEmbedder("appearance")``, which maps reference bytes to
+    the matching canonical vectors.
+    """
+
+    @property
+    def model_id(self) -> str:
+        return "fake-appearance-v1"
+
+    def embed_image(self, png_bytes: bytes) -> NDArray[np.float32]:
+        array = np.asarray(Image.open(BytesIO(png_bytes)).convert("RGB"), dtype=np.uint8)
+        corner = array[0, 0]
+        code = int(corner[0]) + (int(corner[1]) << 8)
+        if int(corner[2]) == STYLE_BLUE:
+            style_id, drift = style_for_code(code)
+            return drifted_style(style_id, drift)
+        if int(corner[2]) == OBJECT_BLUE:
+            label, drift = object_for_code(code)
+            return drifted_appearance(label, drift)
+        raise AssertionError("bytes are neither a subject crop nor a style-marked frame")
+
+
 class FakeFixtureFrameExtractor:
     """M2 FrameExtractor fake over fixture videos.
 
@@ -108,7 +164,11 @@ class FakeReferenceEmbedder:
     face's canonical identity vector; ``ref-color:<r>,<g>,<b>`` references
     embed (for the ``color_signature`` kind) to the color features of a
     solid frame of that color — the same function the color check applies
-    to take frames. Everything else is a deterministic hash vector.
+    to take frames. For the ``appearance`` kind (M5), ``ref-face:<id>`` and
+    ``ref-object:<label>`` embed to the canonical appearance vector of that
+    key and ``ref-style:<id>`` to the canonical style vector — the canon the
+    check-side ``FakeAppearanceEmbedder`` drifts away from. Everything else
+    is a deterministic hash vector.
     """
 
     def __init__(self, kind: str) -> None:
@@ -125,4 +185,11 @@ class FakeReferenceEmbedder:
         if text.startswith("ref-color:") and self._kind == "color_signature":
             r, g, b = (int(part) for part in text.removeprefix("ref-color:").split(","))
             return color_features(solid_frame((r, g, b)))
+        if self._kind == "appearance":
+            if text.startswith("ref-face:"):
+                return canonical_appearance(text.removeprefix("ref-face:"))
+            if text.startswith("ref-object:"):
+                return canonical_appearance(text.removeprefix("ref-object:"))
+            if text.startswith("ref-style:"):
+                return canonical_style(text.removeprefix("ref-style:"))
         return _hash_vector(f"{self._kind}:{text}", COLOR_FEATURE_DIM)

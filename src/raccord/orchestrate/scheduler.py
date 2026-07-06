@@ -16,20 +16,37 @@ from pydantic import JsonValue
 from rich.console import Console
 
 from raccord.compile.bundle import build_manifest, compile_bundle
+from raccord.compile.calibration import project_thresholds
 from raccord.compile.contract import build_contract
 from raccord.compile.defaults import load_family_defaults
 from raccord.compile.models import Hardening
+from raccord.compile.passes import CHAIN_TAIL_CANDIDATES
 from raccord.compile.ports import FrameExtractor, FrameScorer
 from raccord.core.errors import RaccordError
 from raccord.lint.models import Verdict
 from raccord.lint.verdict import persist_verdict
-from raccord.orchestrate.ladder import hardening_for
+from raccord.orchestrate.ladder import chain_substitution_rank, hardening_for
 from raccord.orchestrate.ports import RenderBackend, Verifier
 from raccord.orchestrate.queue import JobQueue, JobRecord
 from raccord.world.store import TakeRecord, WorldStore
 from raccord.world.view import WorldSnapshot, WorldVersion
 
 _PASSING = frozenset({"pass", "pass_with_warnings"})
+
+
+def _manifest_thresholds(take: TakeRecord) -> dict[str, float] | None:
+    """The thresholds snapshot stamped at render time, if the take has one.
+
+    Pre-M5 takes carry none; verify then falls back to family defaults.
+    """
+    raw = take.manifest.get("thresholds")
+    if not isinstance(raw, dict):
+        return None
+    return {
+        key: float(value)
+        for key, value in raw.items()
+        if isinstance(key, str) and isinstance(value, int | float)
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +221,8 @@ class Orchestrator:
         parent_take, parent_video = self._chain_inputs(shot.parent_shot)
         raw_hardening = job.payload.get("hardening")
         hardening = Hardening.model_validate(raw_hardening) if raw_hardening is not None else None
+        raw_rank = job.payload.get("chain_rank", 0)
+        chain_rank = raw_rank if isinstance(raw_rank, int) else 0
         world = self._store.world()
         snapshot = world.at(shot.story_pos)
         defaults = load_family_defaults(self._family)
@@ -224,6 +243,7 @@ class Orchestrator:
             frame_extractor=self._frame_extractor,
             frame_scorer=scorer,
             hardening=hardening,
+            chain_rank=chain_rank,
         )
         result = self._backend.render(bundle)
         manifest = build_manifest(
@@ -238,7 +258,15 @@ class Orchestrator:
         manifest["family"] = self._family
         manifest["hardening"] = hardening.model_dump(mode="json") if hardening is not None else None
         manifest["chain_source_take"] = parent_take.take_id if parent_take is not None else None
+        manifest["chain_rank"] = chain_rank
         manifest["gpu_seconds"] = result.gpu_seconds
+        # snapshot the calibrated thresholds this take will be judged by (M5):
+        # verify reads them back so later calibration never rewrites history
+        thresholds: dict[str, JsonValue] = {
+            check_id: value
+            for check_id, value in project_thresholds(defaults.thresholds, self._store).items()
+        }
+        manifest["thresholds"] = thresholds
         take_id = self._store.record_take(job.shot_id, manifest, result.video_bytes)
         self._queue.mark_done(job.job_id, take_id=take_id, gpu_seconds=result.gpu_seconds)
         report.generated += 1
@@ -276,7 +304,12 @@ class Orchestrator:
         take = self._store.take(generate.take_id)
         shot = self._store.shot(job.shot_id)
         snapshot = self._snapshot_for_take(take)
-        contract = build_contract(shot, snapshot, load_family_defaults(self._family))
+        contract = build_contract(
+            shot,
+            snapshot,
+            load_family_defaults(self._family),
+            thresholds=_manifest_thresholds(take),
+        )
         verdict = self._verifier.verify(self._store.blobs.get(take.output_blob), contract)
         persist_verdict(self._store, take.take_id, verdict)
         report.verified += 1
@@ -311,10 +344,10 @@ class Orchestrator:
         shot = self._store.shot(job.shot_id)
         next_attempt = job.attempt + 1
         gpu_minutes = self._queue.shot_gpu_seconds(job.shot_id) / 60.0
-        if (
-            next_attempt > self._budgets.max_attempts
-            or gpu_minutes >= self._budgets.max_gpu_minutes
-        ):
+        gpu_exhausted = gpu_minutes >= self._budgets.max_gpu_minutes
+        if next_attempt > self._budgets.max_attempts or gpu_exhausted:
+            if not gpu_exhausted and self._substitute_chain_frame(job, take_id, report):
+                return
             diagnosis = (
                 f"needs_human: escalation budget exhausted after {job.attempt} attempt(s) "
                 f"({gpu_minutes:.1f} gpu-minutes); last fault: {verdict.diagnosis}"
@@ -355,6 +388,55 @@ class Orchestrator:
         self._console.print(
             f"[ladder]   {shot.story_pos} attempt {next_attempt} queued ({step})", markup=False
         )
+
+    def _substitute_chain_frame(self, job: JobRecord, take_id: str, report: BatchReport) -> bool:
+        """Ladder step 3 (M5): re-enqueue on the next-best chain frame.
+
+        Fires only for chained shots whose used chain frame scored poorly
+        and only while candidates remain. The retry keeps the SAME attempt —
+        the seed must not move, so the recompiled bundle differs from the
+        failing one only in ``chain_frame`` — and re-points chained
+        children at the new verify job like any other ladder retry.
+        """
+        shot = self._store.shot(job.shot_id)
+        if (
+            shot.parent_shot is None
+            or self._frame_extractor is None
+            or self._frame_scorer_factory is None
+        ):
+            return False
+        take = self._store.take(take_id)
+        source = take.manifest.get("chain_source_take")
+        if not isinstance(source, str):
+            return False
+        parent_video = self._store.blobs.get(self._store.take(source).output_blob)
+        frames = self._frame_extractor.extract_last_frames(parent_video, CHAIN_TAIL_CANDIDATES)
+        scorer = self._frame_scorer_factory(parent_video)
+        scores = [scorer.score_frame(frame) for frame in frames]
+        used = take.manifest.get("chain_rank", 0)
+        next_rank = chain_substitution_rank(scores, used if isinstance(used, int) else 0)
+        if next_rank is None:
+            return False
+        # keep the failing take's conditioning (attempt AND hardening): the
+        # recompiled bundle must differ from the failing one only in chain_frame
+        payload: dict[str, JsonValue] = {
+            "hardening": take.manifest.get("hardening"),
+            "chain_rank": next_rank,
+        }
+        generate = self._queue.enqueue(
+            "generate", job.shot_id, attempt=job.attempt, payload=payload
+        )
+        verify = self._queue.enqueue(
+            "verify", job.shot_id, attempt=job.attempt, depends_on=[generate]
+        )
+        self._queue.repoint_dependencies(job.job_id, verify)
+        self._queue.mark_done(job.job_id, outcome="repairable: chain frame substituted")
+        report.ladder_retries += 1
+        self._console.print(
+            f"[ladder]   {shot.story_pos} chain-frame substitution queued (rank {next_rank})",
+            markup=False,
+        )
+        return True
 
     def _latest_verify_job(self, shot_id: str) -> str | None:
         verify_jobs = [j for j in self._queue.jobs_for_shot(shot_id) if j.kind == "verify"]

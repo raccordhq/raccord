@@ -17,27 +17,58 @@ This pulls:
 | `insightface` | SCRFD face detection + ArcFace identity embeddings (`buffalo_l` pack) |
 | `onnxruntime` | Inference runtime for insightface. Swap in `onnxruntime-gpu` manually for CUDA |
 | `imageio[ffmpeg]` | Video decoding for `ImageIoVideoReader` |
+| `torch` + `open-clip-torch` | Appearance/style embeddings for `OpenClipAppearanceEmbedder` (M5) |
+| `transformers` | OWLv2 open-vocabulary prop detection for `OwlV2ObjectDetector` (M5) |
 
 On first use insightface downloads its model pack (~300 MB) to
-`~/.insightface/models/`. That is a one-time network fetch at setup time —
-verification itself runs fully local afterwards.
+`~/.insightface/models/`; open_clip and OWLv2 weights land in the Hugging
+Face cache (~2 GB combined). These are one-time network fetches at setup
+time — verification itself runs fully local afterwards.
 
 ## Wiring
 
 ```python
-from raccord.lint.impl_ml import ArcFaceEmbedder, ImageIoVideoReader, InsightFaceDetector
+from raccord.lint.impl_ml import (
+    ArcFaceEmbedder,
+    ImageIoVideoReader,
+    InsightFaceDetector,
+    OpenClipAppearanceEmbedder,
+    OwlV2ObjectDetector,
+)
 
 reader = ImageIoVideoReader()
 detector = InsightFaceDetector()          # shares weights if you pass one FaceAnalysis
 embedder = ArcFaceEmbedder()
+appearance = OpenClipAppearanceEmbedder() # world Embedder: packs AND crops, one space
+objects = OwlV2ObjectDetector()           # lint ObjectDetector: detect(frame, labels)
 ```
 
-These fulfil the `VideoReader` / `FaceDetector` / `FaceEmbedder` protocols in
-`raccord.lint.ports` and drop into `IdentityCheck(detector, embedder)`
-directly. Frames are RGB at the ports; the wrappers convert to BGR for
-insightface internally. Note that `ArcFaceEmbedder` re-detects inside the
-crop to find alignment keypoints — pad tight detector boxes with some margin
-if embedding raises "no face found in crop".
+These fulfil the `VideoReader` / `FaceDetector` / `FaceEmbedder` /
+`ObjectDetector` protocols in `raccord.lint.ports` (plus the world `Embedder`
+port) and drop into `IdentityCheck(detector, embedder)`,
+`AppearanceStyleCheck(objects, appearance)`, and
+`PropPresenceCheck(objects)` directly. Frames are RGB at the ports; the
+wrappers convert to BGR for insightface internally. Note that
+`ArcFaceEmbedder` re-detects inside the crop to find alignment keypoints —
+pad tight detector boxes with some margin if embedding raises "no face found
+in crop". The appearance embedder must be the SAME model that computed the
+entity/style `appearance` embeddings via `world.compute_embeddings`, or
+canon and crops live in different spaces.
+
+## Smoke test (M5)
+
+`scripts/smoke_ml.py` runs the identity + appearance + prop real
+implementations over one of your clips against a folder of reference images
+and prints a mini-report — the quickest way to confirm the real stack works
+on your machine before an overnight batch:
+
+```bash
+uv run python scripts/smoke_ml.py clip.mp4 refs/ --label "woman in red coat"
+uv run python scripts/smoke_ml.py clip.mp4 refs/ --label sword --kind prop
+```
+
+It is excluded from CI (no GPU/network there); expect the first run to
+download model weights.
 
 The color check needs nothing from this extra: both the per-frame features
 and the reference-pack canon (`raccord.lint.features.ColorSignatureEmbedder`,

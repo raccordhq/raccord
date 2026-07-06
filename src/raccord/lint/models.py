@@ -90,6 +90,22 @@ def subject_label(obligation: ObligationView) -> str:
     return obligation.subject_id
 
 
+def detection_label(obligation: ObligationView) -> str:
+    """The open-vocabulary detector query compiled into the obligation (M5).
+
+    Raises:
+        RaccordError: If the obligation carries no ``label`` param — the
+            contract predates M5 and must be recompiled.
+    """
+    value = obligation.params.get("label")
+    if not isinstance(value, str) or not value:
+        raise RaccordError(
+            f"{obligation.check_id} obligation for {obligation.subject_id} carries no "
+            "detection label — recompile the contract (M5)"
+        )
+    return value
+
+
 @dataclass(frozen=True, eq=False, slots=True)
 class CheckResult:
     """One check's judgement of one obligation over a take's frames.

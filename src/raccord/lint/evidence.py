@@ -23,3 +23,14 @@ def annotate_frame(frame: NDArray[np.uint8], boxes: Sequence[Box]) -> bytes:
     buffer = BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def encode_png(image: NDArray[np.uint8]) -> bytes:
+    """Encode an HxWx3 uint8 RGB array to PNG bytes, deterministically.
+
+    The bridge from lint-side numpy frames/crops to the world ``Embedder``
+    port, which consumes image bytes (M5 appearance/style embeddings).
+    """
+    buffer = BytesIO()
+    Image.fromarray(image, mode="RGB").save(buffer, format="PNG")
+    return buffer.getvalue()
