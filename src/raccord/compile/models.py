@@ -106,14 +106,26 @@ class Hardening(_Frozen):
     attribute: str
 
 
+class RuleProvenance(_Frozen):
+    """Which world rule an obligation (or threshold adjustment) came from (M6)."""
+
+    rule_id: str
+    rule_type: str
+
+
 class Obligation(_Frozen):
-    """One verifiable obligation in a continuity contract."""
+    """One verifiable obligation in a continuity contract.
+
+    ``provenance`` names the world rule the obligation was lowered from
+    (M6); entity-derived obligations carry none.
+    """
 
     check_id: str
     subject_kind: str  # "entity_state" | "scene" | "style"
     subject_id: str
     params: dict[str, JsonValue]
     threshold: float
+    provenance: RuleProvenance | None = None
 
 
 class ContinuityContract(_Frozen):
@@ -124,11 +136,13 @@ class ContinuityContract(_Frozen):
     obligations: tuple[Obligation, ...]
 
     def render_text(self) -> str:
-        """Readable rendering: one line per obligation."""
+        """Readable rendering: one line per obligation, rule provenance shown."""
         lines = [f"Continuity contract — shot {self.shot_id} @ {self.story_pos}"]
         for ob in self.obligations:
             params = ", ".join(f"{key}={value}" for key, value in sorted(ob.params.items()))
             suffix = f" ({params})" if params else ""
+            if ob.provenance is not None:
+                suffix += f" — from {ob.provenance.rule_type} {ob.provenance.rule_id}"
             lines.append(
                 f"  [{ob.check_id}] {ob.subject_kind} {ob.subject_id} "
                 f"score >= {ob.threshold:.2f}{suffix}"

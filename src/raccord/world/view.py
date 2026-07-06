@@ -227,6 +227,7 @@ def _fold(events: Sequence[WorldEvent], pos: StoryPos, version: WorldVersion) ->
     entities: dict[str, _EntityBuilder] = {}
     switches: list[tuple[StoryPos, int, str, str]] = []
     rules: dict[str, RuleSnapshot] = {}
+    retirements: dict[str, StoryPos | None] = {}
 
     for index, event in enumerate(events):
         if isinstance(event, EntityCreated):
@@ -259,7 +260,9 @@ def _fold(events: Sequence[WorldEvent], pos: StoryPos, version: WorldVersion) ->
         elif isinstance(event, RuleRetired):
             if event.rule_id not in rules:
                 raise RaccordError(f"RuleRetired for unknown rule {event.rule_id!r}")
-            del rules[event.rule_id]
+            if event.rule_id in retirements:
+                raise RaccordError(f"RuleRetired twice for rule {event.rule_id!r}")
+            retirements[event.rule_id] = event.story_pos
         else:  # pragma: no cover - the union is closed
             raise RaccordError(f"unknown event type: {type(event).__name__}")
 
@@ -294,11 +297,24 @@ def _fold(events: Sequence[WorldEvent], pos: StoryPos, version: WorldVersion) ->
             )
         )
 
+    def rule_active(rule_id: str) -> bool:
+        # Story-scoped retirement (M6, I4): retired-at-P rules stay active
+        # strictly before P; a positionless retirement covers all positions.
+        if rule_id not in retirements:
+            return True
+        retired_at = retirements[rule_id]
+        return retired_at is not None and pos < retired_at
+
     return WorldSnapshot(
         story_pos=pos,
         world_version=version,
         entities=tuple(sorted(resolved, key=lambda e: e.entity_id)),
-        rules=tuple(sorted(rules.values(), key=lambda r: r.rule_id)),
+        rules=tuple(
+            sorted(
+                (rule for rule in rules.values() if rule_active(rule.rule_id)),
+                key=lambda r: r.rule_id,
+            )
+        ),
     )
 
 

@@ -6,6 +6,7 @@ from raccord.compile.contract import build_contract
 from raccord.compile.defaults import load_family_defaults
 from raccord.core.errors import UnknownModelFamilyError
 from raccord.core.storypos import StoryPos
+from raccord.world.rules import PropCustody, rule_id_for, rule_params
 from raccord.world.view import RuleSnapshot
 from tests.compile.fakes import entity_snapshot, make_shot, snapshot_for
 from tests.world.fakes import (
@@ -21,7 +22,11 @@ def test_contract_covers_every_entity_state() -> None:
     elena = entity_snapshot("e1", "Elena", character_descriptor())
     sword = entity_snapshot("e2", "Sword", prop_descriptor())
     noir = entity_snapshot("e3", "Noir", style_descriptor())
-    rule = RuleSnapshot(rule_id="r1", kind="axis_of_action", params={"scene": 4})
+    rule = RuleSnapshot(
+        rule_id="r1",
+        kind="axis_of_action",
+        params={"scene": 4, "anchor": {"mode": "established_by_first_pass"}},
+    )
     world = snapshot_for([elena, sword, noir], pos, rules=[rule])
     defaults = load_family_defaults("wan2.x")
 
@@ -33,7 +38,7 @@ def test_contract_covers_every_entity_state() -> None:
         assert ("identity", subject) in by_subject
         assert ("color", subject) in by_subject
     assert ("style", f"e3/{noir.active_state_id}") in by_subject
-    assert ("axis_of_action", "4") in by_subject
+    assert ("axis_of_action", "4:r1") in by_subject
 
 
 def test_contract_emits_appearance_for_characters_and_props() -> None:
@@ -78,25 +83,29 @@ def test_contract_emits_prop_presence_for_props_only() -> None:
 
 
 def test_custody_rule_flows_to_scene_obligation() -> None:
-    """M5: prop_custody rules map to scene obligations with params intact."""
+    """M6: typed prop_custody rules lower to scene obligations with the rule id."""
     pos = StoryPos(4, 2)
+    elena = entity_snapshot("e1", "Elena", character_descriptor())
     sword = entity_snapshot("e2", "Sword", prop_descriptor())
-    rule = RuleSnapshot(
-        rule_id="r1",
-        kind="prop_custody",
-        params={"prop": "e2", "label": "sword", "present": False},
+    rule = PropCustody(
+        prop_entity="e2",
+        holder_entity="e1",
+        span=(StoryPos(4, 1), StoryPos(4, 5)),
     )
-    world = snapshot_for([sword], pos, rules=[rule])
+    snapshot = RuleSnapshot(rule_id=rule_id_for(rule), kind=rule.kind, params=rule_params(rule))
+    world = snapshot_for([elena, sword], pos, rules=[snapshot])
     defaults = load_family_defaults("wan2.x")
 
-    contract = build_contract(make_shot(["e2"], pos), world, defaults)
+    contract = build_contract(make_shot(["e1", "e2"], pos), world, defaults)
 
     custody = [ob for ob in contract.obligations if ob.check_id == "prop_custody"]
     assert len(custody) == 1
     assert custody[0].subject_kind == "scene"
-    assert custody[0].subject_id == "4"
-    assert custody[0].params == {"prop": "e2", "label": "sword", "present": False}
+    assert custody[0].subject_id == f"4:{rule_id_for(rule)}"
+    assert custody[0].params == {"label": "sword", "holder": "elena", "present": True}
     assert custody[0].threshold == defaults.thresholds["prop_custody"]
+    assert custody[0].provenance is not None
+    assert custody[0].provenance.rule_id == rule_id_for(rule)
 
 
 def test_thresholds_come_from_family_defaults() -> None:

@@ -36,7 +36,10 @@ OBJECT_BLUE = 254
 """Reserved blue value marking object (prop/subject) rectangles (M5)."""
 
 STYLE_BLUE = 253
-"""Reserved blue value of the per-frame style marker pixel at (0, 0) (M5).
+"""Reserved blue value of the per-frame style marker pixel at (0, 0) (M5)."""
+
+DEPTH_BLUE = 252
+"""Reserved blue value of the per-frame depth marker pixel at (1, 0) (M6).
 
 Base colors must keep blue below this lowest reserved value.
 """
@@ -47,13 +50,16 @@ _DRIFT_DECIMALS = 4
 
 # Append-only marker allocation: (key, rounded drift) <-> pixel code, one
 # table per marker channel. Codes are stable within a test run; the vectors
-# never depend on them.
+# never depend on them. Object keys carry the subject's facing (M6) so the
+# pose fake can recover it from pixels alone.
 _CODE_BY_FACE: dict[tuple[str, float], int] = {}
 _FACE_BY_CODE: dict[int, tuple[str, float]] = {}
-_CODE_BY_OBJECT: dict[tuple[str, float], int] = {}
-_OBJECT_BY_CODE: dict[int, tuple[str, float]] = {}
+_CODE_BY_OBJECT: dict[tuple[str, float, str], int] = {}
+_OBJECT_BY_CODE: dict[int, tuple[str, float, str]] = {}
 _CODE_BY_STYLE: dict[tuple[str, float], int] = {}
 _STYLE_BY_CODE: dict[int, tuple[str, float]] = {}
+_CODE_BY_DEPTH: dict[str, int] = {}
+_DEPTH_BY_CODE: dict[int, str] = {}
 
 
 @dataclass(frozen=True)
@@ -67,11 +73,17 @@ class FaceSpec:
 
 @dataclass(frozen=True)
 class ObjectSpec:
-    """One fake detectable object: label, position, appearance drift (M5)."""
+    """One fake detectable object: label, position, appearance drift (M5).
+
+    ``facing`` (M6) is the subject's horizontal facing direction for the
+    pose fake: ``"left"``/``"right"``, or ``""`` for objects whose pose is
+    never queried.
+    """
 
     label: str
     box: Box
     drift: float = 0.0
+    facing: str = ""
 
 
 @dataclass(frozen=True)
@@ -84,12 +96,18 @@ class StyleSpec:
 
 @dataclass(frozen=True)
 class FrameSpec:
-    """One synthetic frame: background color, faces, objects, optional style."""
+    """One synthetic frame: background, faces, objects, style, depth layout.
+
+    ``depth`` (M6) is the frame's gross-layout label: frames with the same
+    label get identical fake depth maps, different labels get uncorrelated
+    ones.
+    """
 
     base_color: tuple[int, int, int]
     faces: tuple[FaceSpec, ...] = ()
     objects: tuple[ObjectSpec, ...] = ()
     style: StyleSpec | None = None
+    depth: str | None = None
 
 
 def _allocate(
@@ -118,14 +136,37 @@ def face_for_code(code: int) -> tuple[str, float]:
     return _FACE_BY_CODE[code]
 
 
-def object_code(label: str, drift: float) -> int:
-    """The pixel code allocated to an object ``(label, drift)`` pair."""
-    return _allocate(_CODE_BY_OBJECT, _OBJECT_BY_CODE, label, drift)
+def object_code(label: str, drift: float, facing: str = "") -> int:
+    """The pixel code allocated to an object ``(label, drift, facing)`` triple."""
+    key = (label, round(drift, _DRIFT_DECIMALS), facing)
+    if key not in _CODE_BY_OBJECT:
+        code = len(_CODE_BY_OBJECT)
+        if code >= 1 << 16:
+            raise AssertionError("marker code space exhausted")
+        _CODE_BY_OBJECT[key] = code
+        _OBJECT_BY_CODE[code] = key
+    return _CODE_BY_OBJECT[key]
 
 
-def object_for_code(code: int) -> tuple[str, float]:
-    """Reverse lookup: pixel code -> (label, drift)."""
+def object_for_code(code: int) -> tuple[str, float, str]:
+    """Reverse lookup: pixel code -> (label, drift, facing)."""
     return _OBJECT_BY_CODE[code]
+
+
+def depth_code(label: str) -> int:
+    """The pixel code allocated to a depth layout label."""
+    if label not in _CODE_BY_DEPTH:
+        code = len(_CODE_BY_DEPTH)
+        if code >= 1 << 16:
+            raise AssertionError("marker code space exhausted")
+        _CODE_BY_DEPTH[label] = code
+        _DEPTH_BY_CODE[code] = label
+    return _CODE_BY_DEPTH[label]
+
+
+def depth_for_code(code: int) -> str:
+    """Reverse lookup: pixel code -> depth layout label."""
+    return _DEPTH_BY_CODE[code]
 
 
 def style_code(style_id: str, drift: float) -> int:
@@ -194,14 +235,14 @@ class FixtureVideo:
 
     def __init__(self, frames: tuple[FrameSpec, ...] | list[FrameSpec]) -> None:
         for spec in frames:
-            if spec.base_color[2] >= STYLE_BLUE:
-                raise AssertionError("base colors must keep blue below STYLE_BLUE")
+            if spec.base_color[2] >= DEPTH_BLUE:
+                raise AssertionError("base colors must keep blue below DEPTH_BLUE")
             codes = [marker_code(f.face_id, f.drift) for f in spec.faces]
             if len(set(codes)) != len(codes):
                 raise AssertionError("duplicate (face_id, drift) in one frame is ambiguous")
-            object_codes = [object_code(o.label, o.drift) for o in spec.objects]
+            object_codes = [object_code(o.label, o.drift, o.facing) for o in spec.objects]
             if len(set(object_codes)) != len(object_codes):
-                raise AssertionError("duplicate (label, drift) in one frame is ambiguous")
+                raise AssertionError("duplicate (label, drift, facing) in one frame is ambiguous")
             for box in [f.box for f in spec.faces] + [o.box for o in spec.objects]:
                 inside = (
                     box.x0 >= 0 and box.x1 <= FRAME_WIDTH and box.y0 >= 0 and box.y1 <= FRAME_HEIGHT
@@ -210,6 +251,8 @@ class FixtureVideo:
                     raise AssertionError(f"marker box {box!r} escapes the frame")
                 if spec.style is not None and box.x0 == 0 and box.y0 == 0:
                     raise AssertionError("a marker box may not cover the style pixel at (0, 0)")
+                if spec.depth is not None and box.x0 <= 1 < box.x1 and box.y0 == 0:
+                    raise AssertionError("a marker box may not cover the depth pixel at (1, 0)")
         self.frames = tuple(frames)
 
     @property
@@ -231,6 +274,7 @@ class FixtureVideo:
                         "label": obj.label,
                         "box": [obj.box.x0, obj.box.y0, obj.box.x1, obj.box.y1],
                         "drift": obj.drift,
+                        "facing": obj.facing,
                     }
                     for obj in spec.objects
                 ],
@@ -239,6 +283,7 @@ class FixtureVideo:
                     if spec.style is None
                     else {"style_id": spec.style.style_id, "drift": spec.style.drift}
                 ),
+                "depth": spec.depth,
             }
             for spec in self.frames
         ]
@@ -264,6 +309,7 @@ class FixtureVideo:
                         label=obj["label"],
                         box=Box(*obj["box"]),
                         drift=obj["drift"],
+                        facing=obj.get("facing", ""),
                     )
                     for obj in item.get("objects", [])
                 ),
@@ -272,13 +318,14 @@ class FixtureVideo:
                     if item.get("style") is None
                     else StyleSpec(style_id=item["style"]["style_id"], drift=item["style"]["drift"])
                 ),
+                depth=item.get("depth"),
             )
             for item in payload
         ]
         return cls(frames)
 
     def render(self) -> list[NDArray[np.uint8]]:
-        """Paint every frame: background, style pixel, then marker rectangles."""
+        """Paint every frame: background, marker pixels, marker rectangles."""
         rendered = []
         for spec in self.frames:
             frame = np.zeros((FRAME_HEIGHT, FRAME_WIDTH, 3), dtype=np.uint8)
@@ -286,6 +333,9 @@ class FixtureVideo:
             if spec.style is not None:
                 code = style_code(spec.style.style_id, spec.style.drift)
                 frame[0, 0] = (code & 0xFF, code >> 8, STYLE_BLUE)
+            if spec.depth is not None:
+                code = depth_code(spec.depth)
+                frame[0, 1] = (code & 0xFF, code >> 8, DEPTH_BLUE)
             for face in spec.faces:
                 code = marker_code(face.face_id, face.drift)
                 frame[face.box.y0 : face.box.y1, face.box.x0 : face.box.x1] = (
@@ -294,7 +344,7 @@ class FixtureVideo:
                     MARKER_BLUE,
                 )
             for obj in spec.objects:
-                code = object_code(obj.label, obj.drift)
+                code = object_code(obj.label, obj.drift, obj.facing)
                 frame[obj.box.y0 : obj.box.y1, obj.box.x0 : obj.box.x1] = (
                     code & 0xFF,
                     code >> 8,

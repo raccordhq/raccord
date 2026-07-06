@@ -35,3 +35,4 @@
 ] -%}
 visual style {{ name }}: {{ segs | promoted(promote) }}
 {%- endif -%}
+{%- if carrying %}; {{ carrying | join("; ") }}{% endif -%}

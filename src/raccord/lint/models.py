@@ -43,6 +43,18 @@ class Box:
         return (self.x1 - self.x0) * (self.y1 - self.y0)
 
 
+@dataclass(frozen=True, slots=True)
+class Pose:
+    """A subject's pose in one frame (M6): keypoints plus facing direction.
+
+    ``facing`` is a 2D screen-space vector; the sign of its x component is
+    the screen direction (negative → screen-left, positive → screen-right).
+    """
+
+    keypoints: tuple[tuple[float, float], ...]
+    facing: tuple[float, float]
+
+
 def split_subject(subject_id: str) -> tuple[str, str]:
     """Split an ``entity_id/state_id`` obligation subject.
 
@@ -115,6 +127,9 @@ class CheckResult:
     concern, not drift). ``failing_spans`` are half-open ``[start, end)``
     frame ranges. ``summary`` is an optional per-take feature vector that the
     verdict engine persists so future sibling takes can compare against it.
+    ``observations`` (M6) is a JSON payload persisted alongside — the
+    geometry check records axis orientation and layout signatures there for
+    sibling takes (and the scene-axis freeze) to read back.
     """
 
     check_id: str
@@ -125,6 +140,7 @@ class CheckResult:
     diagnosis: str
     evidence: dict[int, BlobRef] = field(default_factory=dict)
     summary: NDArray[np.float32] | None = None
+    observations: dict[str, JsonValue] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -133,6 +149,18 @@ class ColorStats:
 
     mean: NDArray[np.float32]
     count: int
+
+
+@dataclass(frozen=True, slots=True)
+class GeometryObservation:
+    """One persisted geometry observation of a sibling passing take (M6)."""
+
+    take_id: str
+    shot_id: str
+    story_pos: StoryPos
+    check_id: str
+    subject_id: str
+    payload: Mapping[str, JsonValue]
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -173,6 +201,14 @@ class WorldIndex(Protocol):
 
     def sibling_color_stats(self, scene: int, exclude_shot_id: str) -> ColorStats | None:
         """Running color stats of passing sibling takes; None if there are none."""
+        ...
+
+    def scene_axis(self, scene: int) -> Mapping[str, JsonValue] | None:
+        """The scene's frozen axis of action, or ``None`` if unestablished (M6)."""
+        ...
+
+    def sibling_geometry(self, scene: int, exclude_shot_id: str) -> tuple[GeometryObservation, ...]:
+        """Geometry observations persisted with passing sibling verdicts (M6)."""
         ...
 
 

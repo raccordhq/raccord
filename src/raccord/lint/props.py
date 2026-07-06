@@ -2,15 +2,21 @@
 
 Serves ``prop_presence`` obligations of prop entity states (the prop is in
 the shot's entity list, so it must be on screen) and ``prop_custody`` scene
-obligations compiled from world rules (M5). Each frame is scored 1.0 when it
-complies with the obligation — prop detected where it must appear, prop
-absent where custody places it elsewhere — and 0.0 otherwise, so failing
-spans localize exactly where a prop went missing or spawned, and the
+obligations compiled from world rules (M5/M6). Each frame is scored 1.0
+when it complies with the obligation — prop detected where it must appear,
+prop absent where custody places it elsewhere, prop attached to its holder
+inside a custody span — and 0.0 otherwise, so failing spans localize
+exactly where a prop went missing, spawned, or changed hands, and the
 diagnosis names the offending prop and span.
 
-Custody rule params: ``label`` (detector query), optional ``present``
-(default ``True``); ``present: false`` declares the prop must NOT appear in
-the scene — a detection is a spawned prop.
+Custody obligation params (compiled from PropCustody rules, M6): ``label``
+(detector query), ``present`` (``True`` inside the span, ``False`` outside
+it in the span's scene), and — inside the span — ``holder`` (the holder's
+detector query). Inside the span the prop, when visible, must sit adjacent
+to its holder (a visible prop away from the holder, or with someone else,
+is a custody fault); frames without the prop comply — required presence is
+the ``prop_presence`` obligation's job. Outside the span any detection is
+a spawned prop.
 """
 
 from collections.abc import Sequence
@@ -98,15 +104,7 @@ class PropPresenceCheck:
             self._judge(obligation, frames, expected=True, name=subject_label(obligation))
             for obligation in presence
         ]
-        results.extend(
-            self._judge(
-                obligation,
-                frames,
-                expected=self._expected(obligation),
-                name=detection_label(obligation),
-            )
-            for obligation in custody
-        )
+        results.extend(self._judge_custody(obligation, frames) for obligation in custody)
         return tuple(results)
 
     @staticmethod
@@ -118,6 +116,60 @@ class PropPresenceCheck:
                 "non-boolean 'present' param"
             )
         return value
+
+    HOLDER_MARGIN = 4
+    """Pixels a prop box may sit away from its holder's box and still count as held."""
+
+    def _judge_custody(
+        self, obligation: ObligationView, frames: Sequence[NDArray[np.uint8]]
+    ) -> CheckResult:
+        """Inside-span custody: the visible prop must be with its holder."""
+        if not self._expected(obligation):
+            return self._judge(obligation, frames, expected=False, name=detection_label(obligation))
+        holder = obligation.params.get("holder")
+        if not isinstance(holder, str) or not holder:
+            raise RaccordError(
+                f"prop_custody obligation for scene {obligation.subject_id} requires "
+                "presence but names no holder — recompile the contract (M6)"
+            )
+        query = detection_label(obligation)
+        curve = np.zeros(len(frames), dtype=np.float32)
+        boxes: dict[int, Box] = {}
+        for frame_idx, frame in enumerate(frames):
+            detected = self._detector.detect(frame, (query,))
+            if not detected:
+                curve[frame_idx] = 1.0  # absent prop owes custody nothing here
+                continue
+            prop_box = max(detected, key=lambda box: box.area)
+            boxes[frame_idx] = prop_box
+            holder_boxes = self._detector.detect(frame, (holder,))
+            held = any(self._adjacent(prop_box, box) for box in holder_boxes)
+            curve[frame_idx] = 1.0 if held else 0.0
+        spans = failing_spans(curve, obligation.threshold, self._min_consecutive)
+        if spans:
+            start, end = spans[0]
+            diagnosis = f"prop {query} away from holder {holder} from frame {start} to {end}"
+        else:
+            diagnosis = f"custody respected for {query}"
+        return CheckResult(
+            check_id=obligation.check_id,
+            subject_id=obligation.subject_id,
+            per_frame=curve,
+            score=curve_score(curve),
+            failing_spans=spans,
+            diagnosis=diagnosis,
+            evidence=self._evidence(spans, frames, boxes, expected=False),
+        )
+
+    @classmethod
+    def _adjacent(cls, a: Box, b: Box) -> bool:
+        margin = cls.HOLDER_MARGIN
+        return (
+            a.x0 - margin < b.x1
+            and b.x0 - margin < a.x1
+            and a.y0 - margin < b.y1
+            and b.y0 - margin < a.y1
+        )
 
     def _judge(
         self,

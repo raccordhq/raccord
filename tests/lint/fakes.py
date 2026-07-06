@@ -18,8 +18,9 @@ from numpy.typing import NDArray
 from PIL import Image
 
 from raccord.lint.features import COLOR_FEATURE_DIM, color_features
-from raccord.lint.models import Box
+from raccord.lint.models import Box, Pose
 from tests.lint.fixtures import (
+    DEPTH_BLUE,
     MARKER_BLUE,
     OBJECT_BLUE,
     STYLE_BLUE,
@@ -27,6 +28,7 @@ from tests.lint.fixtures import (
     canonical_appearance,
     canonical_identity,
     canonical_style,
+    depth_for_code,
     drifted_appearance,
     drifted_identity,
     drifted_style,
@@ -92,7 +94,7 @@ class FakeObjectDetector:
         codes = frame[:, :, 0].astype(np.int32) + (frame[:, :, 1].astype(np.int32) << 8)
         boxes = []
         for code in np.unique(codes[mask]):
-            label, _drift = object_for_code(int(code))
+            label, _drift, _facing = object_for_code(int(code))
             if label not in wanted:
                 continue
             ys, xs = np.nonzero(mask & (codes == code))
@@ -122,9 +124,53 @@ class FakeAppearanceEmbedder:
             style_id, drift = style_for_code(code)
             return drifted_style(style_id, drift)
         if int(corner[2]) == OBJECT_BLUE:
-            label, drift = object_for_code(code)
+            label, drift, _facing = object_for_code(code)
             return drifted_appearance(label, drift)
         raise AssertionError("bytes are neither a subject crop nor a style-marked frame")
+
+
+class FakePoseEstimator:
+    """Recovers a subject's facing from its object marker (M6).
+
+    The keypoint set is minimal (the box center) — the geometry check only
+    consumes the facing vector; a real pose model would return a skeleton.
+    """
+
+    def pose(self, frame: NDArray[np.uint8], box: Box) -> Pose:
+        center = frame[(box.y0 + box.y1) // 2, (box.x0 + box.x1) // 2]
+        if int(center[2]) != OBJECT_BLUE:
+            raise AssertionError("box center is not a fixture object marker")
+        _label, _drift, facing = object_for_code(int(center[0]) + (int(center[1]) << 8))
+        if facing not in ("left", "right"):
+            raise AssertionError("fixture object declares no facing; pose is undefined")
+        direction = -1.0 if facing == "left" else 1.0
+        cx = (box.x0 + box.x1) / 2.0
+        cy = (box.y0 + box.y1) / 2.0
+        return Pose(keypoints=((cx, cy),), facing=(direction, 0.0))
+
+
+FAKE_DEPTH_ROWS = 6
+FAKE_DEPTH_COLS = 8
+
+
+class FakeDepthEstimator:
+    """Deterministic low-res depth maps from the frame's depth marker (M6).
+
+    Identical layout labels produce identical maps; different labels
+    produce uncorrelated ones. Frames without a depth marker return a flat
+    map (no layout signal).
+    """
+
+    def depth_map(self, frame: NDArray[np.uint8]) -> NDArray[np.float32]:
+        marker = frame[0, 1]
+        if int(marker[2]) != DEPTH_BLUE:
+            return np.zeros((FAKE_DEPTH_ROWS, FAKE_DEPTH_COLS), dtype=np.float32)
+        label = depth_for_code(int(marker[0]) + (int(marker[1]) << 8))
+        cells = FAKE_DEPTH_ROWS * FAKE_DEPTH_COLS
+        digest = hashlib.sha256(f"depth:{label}".encode()).digest()
+        raw = np.frombuffer((digest * (cells // len(digest) + 1))[:cells], dtype=np.uint8)
+        grid = raw.astype(np.float32) / 255.0
+        return grid.reshape(FAKE_DEPTH_ROWS, FAKE_DEPTH_COLS)
 
 
 class FakeFixtureFrameExtractor:

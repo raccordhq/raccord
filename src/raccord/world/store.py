@@ -50,6 +50,7 @@ from raccord.world.events import (
     WorldEvent,
 )
 from raccord.world.ports import EMBEDDING_KINDS, Embedder, EmbeddingKind
+from raccord.world.rules import Rule, rule_id_for, rule_params
 from raccord.world.shots import Framing, Motion, Shot
 from raccord.world.view import World, WorldVersion, payload_of
 
@@ -102,6 +103,21 @@ class FeedbackRecord:
     action: FeedbackAction
     note: str
     wallclock: str
+
+
+@dataclass(frozen=True, slots=True)
+class RuleRow:
+    """One rule as projected: params plus retirement bookkeeping (M6).
+
+    ``retired_at`` is the story position a scoped retirement cut the rule
+    off at; ``None`` with ``retired=True`` means retired everywhere.
+    """
+
+    rule_id: str
+    kind: str
+    params: dict[str, JsonValue]
+    retired: bool
+    retired_at: StoryPos | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -391,19 +407,40 @@ class WorldStore:
             )
 
     def add_rule(self, kind: str, params: Mapping[str, JsonValue] | None = None) -> str:
-        """Add a declarative continuity rule; returns the rule id."""
-        rule_id = self._new_id()
-        rule_params = dict(params) if params is not None else {}
-        with self._conn:
-            self._conn.execute(
-                "INSERT INTO rules (id, kind, params, retired) VALUES (?, ?, ?, 0)",
-                (rule_id, kind, canonical_json(rule_params).decode("utf-8")),
-            )
-            self._append(RuleAdded(rule_id=rule_id, kind=kind, params=rule_params))
+        """Add a declarative continuity rule; returns the rule id.
+
+        Escape hatch for rule kinds outside the typed union — typed rules
+        (M6) go through :meth:`add_typed_rule`, which content-hashes the id.
+        """
+        return self._insert_rule(self._new_id(), kind, dict(params) if params is not None else {})
+
+    def add_typed_rule(self, rule: Rule) -> str:
+        """Add a typed rule (M6); returns its content-hashed id.
+
+        Raises:
+            DuplicateError: If the same declaration is already active — the
+                content-hashed id makes an exact duplicate detectable.
+        """
+        return self._insert_rule(rule_id_for(rule), rule.kind, rule_params(rule))
+
+    def _insert_rule(self, rule_id: str, kind: str, params: dict[str, JsonValue]) -> str:
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO rules (id, kind, params, retired) VALUES (?, ?, ?, 0)",
+                    (rule_id, kind, canonical_json(params).decode("utf-8")),
+                )
+                self._append(RuleAdded(rule_id=rule_id, kind=kind, params=params))
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateError(f"rule already exists: {rule_id}") from exc
         return rule_id
 
-    def retire_rule(self, rule_id: str) -> None:
-        """Retire a rule so it no longer applies.
+    def retire_rule(self, rule_id: str, story_pos: StoryPos | str | None = None) -> None:
+        """Retire a rule, everywhere or from ``story_pos`` on (M6, I4).
+
+        With a position, shots before it keep the rule and shots at/after
+        it lose it; contracts already compiled are untouched either way
+        (they pin a world version).
 
         Raises:
             RuleNotFoundError: If the rule does not exist or is already
@@ -411,13 +448,67 @@ class WorldStore:
                 second ``RuleRetired`` event can never reach the append-only
                 log (which would poison every future fold).
         """
+        pos = StoryPos.parse(story_pos) if isinstance(story_pos, str) else story_pos
         with self._conn:
             cursor = self._conn.execute(
-                "UPDATE rules SET retired = 1 WHERE id = ? AND retired = 0", (rule_id,)
+                "UPDATE rules SET retired = 1, retired_at = ? WHERE id = ? AND retired = 0",
+                (str(pos) if pos is not None else None, rule_id),
             )
             if cursor.rowcount == 0:
                 raise RuleNotFoundError(rule_id)
-            self._append(RuleRetired(rule_id=rule_id))
+            self._append(RuleRetired(rule_id=rule_id, story_pos=pos), story_pos=pos)
+
+    def list_rules(self) -> tuple[RuleRow, ...]:
+        """All rules ever added (retired included), in insertion order."""
+        rows = self._conn.execute(
+            "SELECT id, kind, params, retired, retired_at FROM rules ORDER BY rowid"
+        ).fetchall()
+        return tuple(
+            RuleRow(
+                rule_id=row["id"],
+                kind=row["kind"],
+                params=json.loads(row["params"]),
+                retired=bool(row["retired"]),
+                retired_at=(
+                    StoryPos.parse(row["retired_at"]) if row["retired_at"] is not None else None
+                ),
+            )
+            for row in rows
+        )
+
+    # -- scene axis (M6: derived verification state, never bible content) ----
+
+    def scene_axis(self, scene: int) -> dict[str, JsonValue] | None:
+        """The frozen axis of action of a scene, or ``None`` if unestablished."""
+        row = self._conn.execute("SELECT axis FROM scenes WHERE number = ?", (scene,)).fetchone()
+        if row is None or row["axis"] is None:
+            return None
+        payload = json.loads(row["axis"])
+        assert isinstance(payload, dict)
+        return payload
+
+    def establish_scene_axis(self, scene: int, payload: Mapping[str, JsonValue]) -> bool:
+        """Freeze a scene's axis from its first passing take; write-once.
+
+        Returns ``True`` when this call established the axis, ``False``
+        when the scene already had one (the frozen axis always wins — the
+        axis of a scene must never drift take-by-take).
+        """
+        encoded = canonical_json(dict(payload)).decode("utf-8")
+        with self._conn:
+            row = self._conn.execute(
+                "SELECT id, axis FROM scenes WHERE number = ?", (scene,)
+            ).fetchone()
+            if row is None:
+                self._conn.execute(
+                    "INSERT INTO scenes (id, number, title, axis) VALUES (?, ?, '', ?)",
+                    (self._new_id(), scene, encoded),
+                )
+                return True
+            if row["axis"] is not None:
+                return False
+            self._conn.execute("UPDATE scenes SET axis = ? WHERE id = ?", (encoded, row["id"]))
+            return True
 
     # -- embeddings (derived data; the third synchronized representation) ---
 

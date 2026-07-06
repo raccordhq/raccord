@@ -23,6 +23,8 @@
     "color": 0.8,
     "style": 0.5,
     "prop_presence": 0.6,
-    "prop_custody": 0.6
+    "prop_custody": 0.6,
+    "axis_of_action": 0.7,
+    "geometry": 0.6
   }
 }

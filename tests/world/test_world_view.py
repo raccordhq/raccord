@@ -234,7 +234,12 @@ def _event_logs(draw: st.DrawFn) -> list[WorldEvent]:
             active_rules.append(rule_id)
         elif active_rules:  # rule_retire, only when one is retirable
             index = draw(st.integers(0, len(active_rules) - 1))
-            events.append(RuleRetired(rule_id=active_rules.pop(index)))
+            events.append(
+                RuleRetired(
+                    rule_id=active_rules.pop(index),
+                    story_pos=draw(st.one_of(st.none(), _story_positions)),
+                )
+            )
     return events
 
 

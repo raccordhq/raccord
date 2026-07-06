@@ -74,10 +74,16 @@ class RuleAdded(_Event):
 
 
 class RuleRetired(_Event):
-    """A rule stopped applying."""
+    """A rule stopped applying.
+
+    With a ``story_pos`` the retirement is story-scoped (M6): the rule
+    stays active for positions before it and stops at/after it. Without
+    one (also every pre-M6 payload), the rule retires everywhere.
+    """
 
     type: Literal["rule_retired"] = "rule_retired"
     rule_id: str
+    story_pos: StoryPos | None = None
 
 
 WorldEvent = Annotated[

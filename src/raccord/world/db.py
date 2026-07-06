@@ -72,6 +72,7 @@ def _migrations() -> list[str]:
         read("schema_v2.sql"),
         read("schema_v3.sql"),
         read("schema_v4.sql"),
+        read("schema_v5.sql"),
     ]
 
 

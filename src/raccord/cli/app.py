@@ -31,14 +31,26 @@ from raccord.compile.defaults import load_family_defaults
 from raccord.compile.models import ConditioningBundle, Hardening
 from raccord.core.errors import RaccordError
 from raccord.core.ids import new_ulid
+from raccord.core.storypos import StoryPos
 from raccord.lint.synthetic import synthetic_embedders
 from raccord.orchestrate.queue import JobQueue
 from raccord.orchestrate.scheduler import Budgets, DeviceProfile, Orchestrator
 from raccord.report.build import build_report
 from raccord.world.descriptors import Descriptor
-from raccord.world.events import ReferenceRole
+from raccord.world.events import ReferenceRole, RuleAdded, RuleRetired, StateSwitchedAt
+from raccord.world.rules import (
+    RULE_KINDS,
+    AxisOfAction,
+    EstablishedByFirstPass,
+    LightingContinuity,
+    LineBetween,
+    PropCustody,
+    Rule,
+    StyleLock,
+    parse_rule,
+)
 from raccord.world.shots import Framing
-from raccord.world.store import TakeRecord, VerdictRecord, WorldStore
+from raccord.world.store import RuleRow, TakeRecord, VerdictRecord, WorldStore
 from raccord.world.view import WorldVersion
 
 app = typer.Typer(no_args_is_help=True, help="Raccord: local-first continuity engine.")
@@ -48,12 +60,14 @@ ref_app = typer.Typer(no_args_is_help=True, help="Manage reference packs.")
 event_app = typer.Typer(no_args_is_help=True, help="Record story-time world events.")
 shot_app = typer.Typer(no_args_is_help=True, help="Manage shots.")
 take_app = typer.Typer(no_args_is_help=True, help="Accept or override takes.")
+rule_app = typer.Typer(no_args_is_help=True, help="Manage continuity rules (M6).")
 entity_app.add_typer(state_app, name="state")
 entity_app.add_typer(ref_app, name="ref")
 app.add_typer(entity_app, name="entity")
 app.add_typer(event_app, name="event")
 app.add_typer(shot_app, name="shot")
 app.add_typer(take_app, name="take")
+app.add_typer(rule_app, name="rule")
 
 _DESCRIPTOR = TypeAdapter[Descriptor](Descriptor)
 
@@ -162,7 +176,13 @@ def shot_add(
 
 
 @app.command()
-def plan(pattern: str = typer.Argument("*"), project: Path = _PROJECT_OPTION) -> None:
+def plan(
+    pattern: str = typer.Argument("*"),
+    explain: bool = typer.Option(
+        False, "--explain", help="Per-obligation provenance: which rule, which threshold."
+    ),
+    project: Path = _PROJECT_OPTION,
+) -> None:
     """Print the continuity contracts of matching shots (before rendering)."""
     with _guard(), WorldStore(project) as store:
         config = load_config(project)
@@ -178,7 +198,247 @@ def plan(pattern: str = typer.Argument("*"), project: Path = _PROJECT_OPTION) ->
                 shot, world.at(shot.story_pos), defaults, thresholds=thresholds
             )
             typer.echo(contract.render_text())
+            if explain:
+                typer.echo("  provenance:")
+                for ob in contract.obligations:
+                    source = (
+                        f"{ob.provenance.rule_type} {ob.provenance.rule_id}"
+                        if ob.provenance is not None
+                        else "entity data"
+                    )
+                    base = thresholds.get(ob.check_id)
+                    note = ""
+                    if base is not None and ob.threshold != base:
+                        note = f" (threshold {ob.threshold:.2f}; calibrated base {base:.2f})"
+                    typer.echo(
+                        f"    [{ob.check_id}] {ob.subject_kind} {ob.subject_id} <- {source}{note}"
+                    )
             typer.echo("")
+
+
+@rule_app.command("add")
+def rule_add(
+    kind: str = typer.Argument(..., help="axis-of-action | prop-custody | lighting | style-lock"),
+    scene: int | None = typer.Option(None, help="Scene number (axis, lighting, style-lock)."),
+    between: str | None = typer.Option(
+        None, help="Axis anchor: comma-separated pair 'A,B' (A screen-left facing right)."
+    ),
+    established: bool = typer.Option(
+        False, "--established", help="Axis anchor: established by the first passing take."
+    ),
+    prop: str | None = typer.Option(None, help="Custody: the prop entity name."),
+    holder: str | None = typer.Option(None, help="Custody: the holder entity name."),
+    span_from: str | None = typer.Option(None, "--from", help="Custody span start (e.g. 4.1)."),
+    span_to: str | None = typer.Option(None, "--to", help="Custody span end (e.g. 4.5)."),
+    profile: str = typer.Option("normal", help="Lighting tolerance: strict | normal | loose."),
+    style: str | None = typer.Option(None, help="Style lock: the style entity name."),
+    scope: str = typer.Option("project", help="Style lock scope: project | scene."),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Add a typed continuity rule; prints its content-hashed id."""
+    with _guard(), WorldStore(project) as store:
+        rule = _build_rule(
+            store,
+            kind,
+            scene=scene,
+            between=between,
+            established=established,
+            prop=prop,
+            holder=holder,
+            span_from=span_from,
+            span_to=span_to,
+            profile=profile,
+            style=style,
+            scope=scope,
+        )
+        rule_id = store.add_typed_rule(rule)
+    typer.echo(rule_id)
+
+
+@rule_app.command("list")
+def rule_list(project: Path = _PROJECT_OPTION) -> None:
+    """List every rule with its status (active / retired [at position])."""
+    with _guard(), WorldStore(project) as store:
+        rows = store.list_rules()
+        if not rows:
+            typer.echo("no rules")
+            return
+        names = _entity_names(store)
+        for row in rows:
+            if row.retired_at is not None:
+                status = f"retired at {row.retired_at}"
+            elif row.retired:
+                status = "retired"
+            else:
+                status = "active"
+            typer.echo(f"{row.rule_id}  {_describe_rule(row, names)}  [{status}]")
+
+
+@rule_app.command("retire")
+def rule_retire(
+    rule_id: str,
+    at: str | None = typer.Option(
+        None, "--at", help="Story position P: shots before P keep the rule (I4)."
+    ),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Retire a rule, everywhere or from a story position on."""
+    with _guard(), WorldStore(project) as store:
+        store.retire_rule(rule_id, story_pos=at)
+    typer.echo(f"retired {rule_id}" + (f" at {at}" if at else ""))
+
+
+@app.command()
+def timeline(
+    scene: int | None = typer.Argument(None, help="Only this scene's entries."),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """The continuity timeline: state switches, rule spans, retirements."""
+    with _guard(), WorldStore(project) as store:
+        entries = _timeline_entries(store)
+        if scene is not None:
+            entries = [entry for entry in entries if entry[0].scene == scene]
+        if not entries:
+            typer.echo("no timeline entries")
+            return
+        for pos, _order, text in sorted(entries, key=lambda entry: (entry[0], entry[1])):
+            typer.echo(f"{pos!s:<8} {text}")
+
+
+def _entity_names(store: WorldStore) -> dict[str, str]:
+    return {e.entity_id: e.name for e in store.world().at("0.0").entities}
+
+
+def _build_rule(
+    store: WorldStore,
+    kind: str,
+    *,
+    scene: int | None,
+    between: str | None,
+    established: bool,
+    prop: str | None,
+    holder: str | None,
+    span_from: str | None,
+    span_to: str | None,
+    profile: str,
+    style: str | None,
+    scope: str,
+) -> Rule:
+    normalized = kind.replace("-", "_")
+    if normalized == "axis_of_action":
+        if scene is None:
+            raise RaccordError("axis-of-action needs --scene")
+        if between is not None:
+            names = [name.strip() for name in between.split(",") if name.strip()]
+            if len(names) != 2:
+                raise RaccordError("--between takes exactly two entity names: 'A,B'")
+            anchor: LineBetween | EstablishedByFirstPass = LineBetween(
+                entity_a=store.entity_id(names[0]), entity_b=store.entity_id(names[1])
+            )
+        elif established:
+            anchor = EstablishedByFirstPass()
+        else:
+            raise RaccordError("axis-of-action needs --between 'A,B' or --established")
+        return AxisOfAction(scene=scene, anchor=anchor)
+    if normalized == "prop_custody":
+        if prop is None or holder is None or span_from is None or span_to is None:
+            raise RaccordError("prop-custody needs --prop, --holder, --from, and --to")
+        return PropCustody(
+            prop_entity=store.entity_id(prop),
+            holder_entity=store.entity_id(holder),
+            span=(StoryPos.parse(span_from), StoryPos.parse(span_to)),
+        )
+    if normalized in ("lighting", "lighting_continuity"):
+        if scene is None:
+            raise RaccordError("lighting needs --scene")
+        return LightingContinuity.model_validate({"scene": scene, "tolerance_profile": profile})
+    if normalized == "style_lock":
+        if style is None:
+            raise RaccordError("style-lock needs --style")
+        return StyleLock.model_validate(
+            {"style_entity": store.entity_id(style), "scope": scope, "scene": scene}
+        )
+    raise RaccordError(
+        f"unknown rule type {kind!r}; expected axis-of-action | prop-custody | "
+        "lighting | style-lock"
+    )
+
+
+def _describe_rule(row: RuleRow, names: dict[str, str]) -> str:
+    if row.kind not in RULE_KINDS:
+        return f"{row.kind} {json.dumps(row.params, sort_keys=True)}"
+    rule = parse_rule(row.kind, row.params)
+    if isinstance(rule, PropCustody):
+        prop = names.get(rule.prop_entity, rule.prop_entity)
+        holder = names.get(rule.holder_entity, rule.holder_entity)
+        return f"PropCustody: {prop} with {holder} {rule.span[0]}–{rule.span[1]}"
+    if isinstance(rule, AxisOfAction):
+        if isinstance(rule.anchor, LineBetween):
+            pair = (
+                f"{names.get(rule.anchor.entity_a, rule.anchor.entity_a)}"
+                f"-{names.get(rule.anchor.entity_b, rule.anchor.entity_b)}"
+            )
+            anchor = f"line {pair}"
+        else:
+            anchor = "established by first pass"
+        return f"AxisOfAction: scene {rule.scene}, {anchor}"
+    if isinstance(rule, LightingContinuity):
+        return f"LightingContinuity: scene {rule.scene}, {rule.tolerance_profile}"
+    style_name = names.get(rule.style_entity, rule.style_entity)
+    where = "project-wide" if rule.scope == "project" else f"scene {rule.scene}"
+    return f"StyleLock: {style_name}, {where}"
+
+
+def _timeline_entries(store: WorldStore) -> list[tuple[StoryPos, int, str]]:
+    names = _entity_names(store)
+    snapshot = store.world().at("0.0")
+    state_names = {s.state_id: s.name for e in snapshot.entities for s in e.states}
+    entries: list[tuple[StoryPos, int, str]] = []
+    for order, event in enumerate(store.events()):
+        if isinstance(event, StateSwitchedAt):
+            entity = names.get(event.entity_id, event.entity_id)
+            state = state_names.get(event.state_id, event.state_id)
+            entries.append((event.story_pos, order, f"{entity} -> {state} (state switch)"))
+        elif isinstance(event, RuleAdded) and event.kind in RULE_KINDS:
+            rule = parse_rule(event.kind, dict(event.params))
+            if isinstance(rule, PropCustody):
+                prop = names.get(rule.prop_entity, rule.prop_entity)
+                holder = names.get(rule.holder_entity, rule.holder_entity)
+                text = (
+                    f"{rule.span[0]}–{rule.span[1]}  PropCustody {event.rule_id}: "
+                    f"{prop} with {holder}"
+                )
+                entries.append((rule.span[0], order, text))
+            elif isinstance(rule, AxisOfAction):
+                if isinstance(rule.anchor, LineBetween):
+                    pair = (
+                        f"{names.get(rule.anchor.entity_a, rule.anchor.entity_a)}"
+                        f"-{names.get(rule.anchor.entity_b, rule.anchor.entity_b)}"
+                    )
+                    anchor = f"line {pair}"
+                else:
+                    anchor = "established by first pass"
+                entries.append(
+                    (StoryPos(rule.scene, 0), order, f"AxisOfAction {event.rule_id}: {anchor}")
+                )
+            elif isinstance(rule, LightingContinuity):
+                entries.append(
+                    (
+                        StoryPos(rule.scene, 0),
+                        order,
+                        f"LightingContinuity {event.rule_id}: {rule.tolerance_profile}",
+                    )
+                )
+            elif isinstance(rule, StyleLock):
+                pos = StoryPos(rule.scene, 0) if rule.scene is not None else StoryPos(0, 0)
+                style_name = names.get(rule.style_entity, rule.style_entity)
+                where = "project-wide" if rule.scope == "project" else f"scene {rule.scene}"
+                entries.append((pos, order, f"StyleLock {event.rule_id}: {style_name}, {where}"))
+        elif isinstance(event, RuleRetired):
+            pos = event.story_pos if event.story_pos is not None else StoryPos(0, 0)
+            suffix = "" if event.story_pos is not None else " (everywhere)"
+            entries.append((pos, order, f"rule {event.rule_id} retired{suffix}"))
+    return entries
 
 
 @app.command()

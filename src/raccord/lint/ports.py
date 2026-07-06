@@ -12,7 +12,7 @@ from typing import Protocol
 import numpy as np
 from numpy.typing import NDArray
 
-from raccord.lint.models import Box
+from raccord.lint.models import Box, Pose
 
 
 class VideoReader(Protocol):
@@ -47,6 +47,31 @@ class ObjectDetector(Protocol):
 
         Query one label at a time when the caller needs to know which label a
         box belongs to; the return order promise makes per-label calls stable.
+        """
+        ...
+
+
+class DepthEstimator(Protocol):
+    """Monocular depth estimation for one frame (MiDaS/DepthAnything-class, M6)."""
+
+    def depth_map(self, frame: NDArray[np.uint8]) -> NDArray[np.float32]:
+        """Low-resolution depth map: HxW floats, monotone with distance.
+
+        Resolution may differ from the frame's; the geometry check reduces
+        the map to a coarse layout signature, so only relative structure
+        matters.
+        """
+        ...
+
+
+class PoseEstimator(Protocol):
+    """Subject pose estimation within a located box (M6)."""
+
+    def pose(self, frame: NDArray[np.uint8], box: Box) -> Pose:
+        """Keypoints plus facing vector for the subject inside ``box``.
+
+        ``facing`` is a 2D screen-space direction: a negative x component
+        faces screen-left, positive faces screen-right.
         """
         ...
 

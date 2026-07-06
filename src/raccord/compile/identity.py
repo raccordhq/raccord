@@ -33,7 +33,12 @@ _ENV.filters["promoted"] = _promoted
 _CACHE: dict[str, jinja2.Template] = {}
 
 
-def build_identity_block(resolved: ResolvedEntity, family: str, promote: str | None = None) -> str:
+def build_identity_block(
+    resolved: ResolvedEntity,
+    family: str,
+    promote: str | None = None,
+    carrying: tuple[str, ...] = (),
+) -> str:
     """Render one entity's canonical identity text for a model family.
 
     Args:
@@ -41,6 +46,10 @@ def build_identity_block(resolved: ResolvedEntity, family: str, promote: str | N
         family: Model family selecting the template.
         promote: Hardening hint (ladder step 2): move this attribute segment
             to the front of the block. ``None``/unknown keys are a no-op.
+        carrying: Custody phrases (M6): canonical "holding ..." context
+            appended when an active PropCustody span places a prop with
+            this entity. Empty for everyone else — rendering stays
+            byte-identical to pre-M6 output then (I2).
 
     Raises:
         UnknownModelFamilyError: If no identity template exists for family.
@@ -57,6 +66,7 @@ def build_identity_block(resolved: ResolvedEntity, family: str, promote: str | N
             state_name=resolved.state.name,
             d=entity.descriptor,
             promote=promote or "",
+            carrying=carrying,
         )
         .strip()
     )

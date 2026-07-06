@@ -27,6 +27,7 @@ from pydantic import JsonValue
 
 from raccord.core.errors import RaccordError
 from raccord.lint.curves import dips_below
+from raccord.lint.geometry import AXIS_CHECK_ID
 from raccord.lint.index import COLOR_SUMMARY_KEY
 from raccord.lint.models import (
     CheckResult,
@@ -142,29 +143,59 @@ def persist_verdict(store: WorldStore, take_id: str, verdict: Verdict) -> str:
 
     The scores payload is lossless where it matters downstream: per-check
     curves (``NaN`` → ``null``), spans, evidence blob refs, the unchecked
-    list, and — when the color check ran — the take's mean color features
-    under ``COLOR_SUMMARY_KEY``, which sibling takes' color checks read
-    back as running scene statistics.
+    list, per-check ``observations`` (M6 geometry payloads sibling takes
+    read back), and — when the color check ran — the take's mean color
+    features under ``COLOR_SUMMARY_KEY``, which sibling takes' color checks
+    read back as running scene statistics.
+
+    A ``pass`` verdict whose axis check observed an
+    established-by-first-pass scene freezes that scene's axis (write-once
+    on the scene row): this take IS the scene's first passing take.
     """
     checks: list[JsonValue] = []
     for result in verdict.per_check:
-        checks.append(
-            {
-                "check_id": result.check_id,
-                "subject_id": result.subject_id,
-                "score": result.score,
-                "curve": [
-                    None if math.isnan(value) else value for value in result.per_frame.tolist()
-                ],
-                "failing_spans": [[start, end] for start, end in result.failing_spans],
-                "diagnosis": result.diagnosis,
-                "evidence": {
-                    str(frame_idx): ref.sha256 for frame_idx, ref in sorted(result.evidence.items())
-                },
-            }
-        )
+        entry: dict[str, JsonValue] = {
+            "check_id": result.check_id,
+            "subject_id": result.subject_id,
+            "score": result.score,
+            "curve": [None if math.isnan(value) else value for value in result.per_frame.tolist()],
+            "failing_spans": [[start, end] for start, end in result.failing_spans],
+            "diagnosis": result.diagnosis,
+            "evidence": {
+                str(frame_idx): ref.sha256 for frame_idx, ref in sorted(result.evidence.items())
+            },
+        }
+        if result.observations:
+            entry["observations"] = result.observations
+        checks.append(entry)
     scores: dict[str, JsonValue] = {"checks": checks, "unchecked": list(verdict.unchecked)}
     summaries = [result.summary for result in verdict.per_check if result.summary is not None]
     if summaries:
         scores[COLOR_SUMMARY_KEY] = [float(value) for value in np.stack(summaries).mean(axis=0)]
-    return store.record_verdict(take_id, verdict.classification, scores, verdict.diagnosis)
+    verdict_id = store.record_verdict(take_id, verdict.classification, scores, verdict.diagnosis)
+    if verdict.classification == "pass":
+        _freeze_established_axis(store, take_id, verdict)
+    return verdict_id
+
+
+def _freeze_established_axis(store: WorldStore, take_id: str, verdict: Verdict) -> None:
+    """Write-once scene-axis establishment from the first passing take (M6)."""
+    candidates = [
+        result
+        for result in verdict.per_check
+        if result.check_id == AXIS_CHECK_ID
+        and result.observations.get("mode") == "established_by_first_pass"
+        and result.observations.get("subjects")
+    ]
+    if not candidates:
+        return
+    shot = store.shot(store.take(take_id).shot_id)
+    for result in candidates:
+        store.establish_scene_axis(
+            shot.story_pos.scene,
+            {
+                "take_id": take_id,
+                "story_pos": str(shot.story_pos),
+                "subjects": result.observations["subjects"],
+            },
+        )

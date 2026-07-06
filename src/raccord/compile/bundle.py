@@ -15,6 +15,7 @@ from raccord.compile.models import (
 from raccord.compile.passes import chain_policy, derive_seed, resolve_adapters, resolve_entities
 from raccord.compile.ports import FrameExtractor, FrameScorer
 from raccord.compile.references import select_references
+from raccord.compile.rulelower import carrying_phrases, scene_hints, split_rules
 from raccord.core.errors import RaccordError
 from raccord.core.hashing import content_hash
 from raccord.core.ids import content_id
@@ -42,6 +43,11 @@ def compile_bundle(
     chain_rank: int = 0,
 ) -> ConditioningBundle:
     """Compile one shot's conditioning deterministically (I2, I6).
+
+    Active world rules lower into the conditioning too (M6): custody spans
+    append canonical holding-phrases to their holder's identity block, and
+    axis/lighting rules append scene hint tokens to the motion block — all
+    template-mediated, all from the snapshot the bundle already pins.
 
     Args:
         project_id: Stable project identity (feeds the seed policy).
@@ -72,6 +78,8 @@ def compile_bundle(
             inputs, or a chain rank given without a parent to chain from.
     """
     resolved = resolve_entities(shot, world)
+    typed_rules, _ = split_rules(world.rules)
+    carrying = carrying_phrases(world, typed_rules, shot.story_pos)
     identity_blocks = tuple(
         build_identity_block(
             item,
@@ -83,6 +91,7 @@ def compile_bundle(
                 and item.state.state_id == hardening.state_id
                 else None
             ),
+            carrying=carrying.get(item.entity.entity_id, ()),
         )
         for item in resolved
     )
@@ -126,12 +135,13 @@ def compile_bundle(
     seed = derive_seed(
         project_id, shot.shot_id, [item.state.state_id for item in resolved], attempt
     )
+    hints = scene_hints(world, typed_rules, shot.story_pos.scene)
     return ConditioningBundle(
         model_family=defaults.family,
         story_pos=shot.story_pos,
         world_version=world.world_version,
         identity_blocks=identity_blocks,
-        motion_block=render_motion(shot.motion),
+        motion_block="; ".join((render_motion(shot.motion), *hints)),
         negative_block=defaults.negative_block,
         references=references,
         adapters=adapters,
