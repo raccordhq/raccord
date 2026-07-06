@@ -8,7 +8,7 @@ any import edge; the orchestrator (M4) and tests wire the layers together.
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -80,6 +80,8 @@ class ObligationView(Protocol):
     def params(self) -> Mapping[str, JsonValue]: ...  # noqa: D102
     @property
     def threshold(self) -> float: ...  # noqa: D102
+    @property
+    def semantic(self) -> bool: ...  # noqa: D102 - judge-only obligation (M7)
 
 
 class ContractView(Protocol):
@@ -163,19 +165,53 @@ class GeometryObservation:
     payload: Mapping[str, JsonValue]
 
 
+JudgeAnswer = Literal["pass", "fail", "undecidable"]
+
+
+@dataclass(frozen=True, slots=True)
+class JudgeDecision:
+    """One semantic-judge consultation, recorded in verdict provenance (M7).
+
+    ``obligation`` is the ``"check_id:subject_id"`` key the question served;
+    a capped or format-breaking consultation is recorded too, with answer
+    ``undecidable`` — judge involvement is never invisible.
+    """
+
+    obligation: str
+    question: str
+    answer: JudgeAnswer
+    model_id: str
+
+
+class Arbitrator(Protocol):
+    """What verdict fusion may ask the semantic judge (M7).
+
+    Consulted ONLY for semantic obligations and dead-band undecidables;
+    rationing (the per-shot call cap) lives behind this seam.
+    """
+
+    def arbitrate(self, obligation: ObligationView, result: CheckResult | None) -> JudgeDecision:
+        """Answer one obligation; ``result`` is the dead-band context, if any."""
+        ...
+
+
 @dataclass(frozen=True, eq=False, slots=True)
 class Verdict:
     """Fused judgement of one take against its contract.
 
     Score curves ride inside ``per_check`` results. ``unchecked`` lists
     obligations (``"check_id:subject_id"``) that no supplied check served —
-    surfaced, never silently passed.
+    surfaced, never silently passed. ``undecided`` (M7) lists obligations
+    neither structure nor the judge could settle; ``judge`` records every
+    judge consultation (the arbitration provenance).
     """
 
     classification: VerdictClassification
     per_check: tuple[CheckResult, ...]
     unchecked: tuple[str, ...]
     diagnosis: str
+    undecided: tuple[str, ...] = ()
+    judge: tuple[JudgeDecision, ...] = ()
 
 
 class WorldIndex(Protocol):

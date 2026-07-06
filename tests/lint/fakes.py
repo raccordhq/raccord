@@ -10,12 +10,13 @@ same deterministic space, exactly like a real ArcFace pair would.
 """
 
 import hashlib
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from io import BytesIO
 
 import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
+from pydantic import JsonValue
 
 from raccord.lint.features import COLOR_FEATURE_DIM, color_features
 from raccord.lint.models import Box, Pose
@@ -239,3 +240,39 @@ class FakeReferenceEmbedder:
             if text.startswith("ref-style:"):
                 return canonical_style(text.removeprefix("ref-style:"))
         return _hash_vector(f"{self._kind}:{text}", COLOR_FEATURE_DIM)
+
+
+class FakeJudge:
+    """VLMJudge fake answering from fixture metadata (M7).
+
+    ``answers`` maps a question substring (typically the semantic condition
+    text) to a schema answer (``yes``/``no``/``unsure``); unmatched
+    questions answer ``unsure``. ``garbage_first`` returns schema-violating
+    payloads for the first N asks to exercise the retry-then-undecidable
+    path. Every ask is recorded for rationing assertions.
+    """
+
+    def __init__(self, answers: Mapping[str, str], *, garbage_first: int = 0) -> None:
+        self._answers = dict(answers)
+        self._garbage = garbage_first
+        self.asked: list[str] = []
+
+    @property
+    def model_id(self) -> str:
+        return "fake-vlm-judge-v1"
+
+    def ask(
+        self,
+        frames: Sequence[NDArray[np.uint8]],
+        question: str,
+        json_schema: Mapping[str, JsonValue],
+    ) -> JsonValue:
+        del frames, json_schema
+        self.asked.append(question)
+        if self._garbage > 0:
+            self._garbage -= 1
+            return {"verdict": "definitely"}  # violates the answer schema
+        for needle, answer in self._answers.items():
+            if needle in question:
+                return {"answer": answer}
+        return {"answer": "unsure"}

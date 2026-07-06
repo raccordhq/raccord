@@ -6,11 +6,12 @@ behind the ``[ml]`` extra; tests use deterministic Fakes driven by fixture
 metadata (no GPU, no network).
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
+from pydantic import JsonValue
 
 from raccord.lint.models import Box, Pose
 
@@ -73,6 +74,30 @@ class PoseEstimator(Protocol):
         ``facing`` is a 2D screen-space direction: a negative x component
         faces screen-left, positive faces screen-right.
         """
+        ...
+
+
+class VLMJudge(Protocol):
+    """Small local VLM answering constrained-JSON questions (M7).
+
+    Escalation-only per blueprint: verdict fusion consults it through
+    :class:`raccord.lint.judge.SemanticJudgeCheck`, never as a first-line
+    check. The port returns the raw reply; the caller validates it against
+    the schema and retries once before giving up as undecidable.
+    """
+
+    @property
+    def model_id(self) -> str:
+        """Stable identifier recorded in verdict provenance."""
+        ...
+
+    def ask(
+        self,
+        frames: Sequence[NDArray[np.uint8]],
+        question: str,
+        json_schema: Mapping[str, JsonValue],
+    ) -> JsonValue:
+        """One constrained-JSON answer about the sampled frames."""
         ...
 
 

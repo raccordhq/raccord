@@ -42,6 +42,7 @@ class _Obligation:
     subject_id: str
     params: Mapping[str, JsonValue]
     threshold: float
+    semantic: bool = False
 
 
 @dataclass(frozen=True)

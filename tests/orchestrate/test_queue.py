@@ -48,6 +48,24 @@ def test_runnable_gates_on_dependencies_and_filters_by_kind(
         assert [j.job_id for j in queue.runnable(kind="verify")] == [verify]
 
 
+def test_repair_jobs_enqueue_and_gate_like_any_kind(
+    store: WorldStore, shot_id: str, tmp_project: Path
+) -> None:
+    """M7: 'repair' is a first-class job kind in the durable queue."""
+    with JobQueue(tmp_project) as queue:
+        verify = queue.enqueue("verify", shot_id, attempt=1)
+        repair = queue.enqueue(
+            "repair", shot_id, attempt=1, depends_on=[verify], payload={"kind": "identity"}
+        )
+        job = queue.job(repair)
+        assert job.kind == "repair"
+        assert job.payload == {"kind": "identity"}
+        assert queue.runnable(kind="repair") == ()  # gated on the verify
+        queue.mark_running(verify)
+        queue.mark_done(verify)
+        assert [j.job_id for j in queue.runnable(kind="repair")] == [repair]
+
+
 def test_state_transitions_are_enforced(store: WorldStore, shot_id: str, tmp_project: Path) -> None:
     with JobQueue(tmp_project) as queue:
         job_id = queue.enqueue("generate", shot_id, attempt=1)

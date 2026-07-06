@@ -1,15 +1,16 @@
 """Phase scheduler (L3): generate-phase → verify-phase, ladder, budgets.
 
 ``run_batch`` drains the persistent queue in alternating phases — all
-runnable generates, then all runnable verifies — so generator and verifier
+runnable generates, then all runnable verifies and repairs (repairers live
+with the verifier stack in the VRAM plan, M7) — so generator and verifier
 stacks are never conceptually co-resident on the single GPU (with the fake
 backend this is bookkeeping over a :class:`DeviceProfile` stub). The
 escalation ladder reacts to ``repairable`` verdicts by enqueueing bounded
-retries; exhausting the budget records a visible ``needs_human`` failure,
-never a silent retry.
+retries and targeted repairs; exhausting the budget records a visible
+``needs_human`` failure, never a silent retry.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from pydantic import JsonValue
@@ -23,10 +24,17 @@ from raccord.compile.models import Hardening
 from raccord.compile.passes import CHAIN_TAIL_CANDIDATES
 from raccord.compile.ports import FrameExtractor, FrameScorer
 from raccord.core.errors import RaccordError
-from raccord.lint.models import Verdict
+from raccord.core.hashing import content_hash
+from raccord.core.ids import BlobRef
+from raccord.lint.models import ContractView, Verdict, split_subject
 from raccord.lint.verdict import persist_verdict
-from raccord.orchestrate.ladder import chain_substitution_rank, hardening_for
-from raccord.orchestrate.ports import RenderBackend, Verifier
+from raccord.orchestrate.ladder import (
+    RepairPolicy,
+    chain_substitution_rank,
+    hardening_for,
+    repair_plan,
+)
+from raccord.orchestrate.ports import RenderBackend, Repairer, Verifier
 from raccord.orchestrate.queue import JobQueue, JobRecord
 from raccord.world.store import TakeRecord, WorldStore
 from raccord.world.view import WorldSnapshot, WorldVersion
@@ -71,6 +79,7 @@ class BatchReport:
 
     generated: int = 0
     verified: int = 0
+    repaired: int = 0
     ladder_retries: int = 0
     needs_human: list[str] = field(default_factory=list)
     failed_jobs: list[str] = field(default_factory=list)
@@ -92,6 +101,8 @@ class Orchestrator:
         budgets: Budgets | None = None,
         frame_extractor: FrameExtractor | None = None,
         frame_scorer_factory: Callable[[bytes], FrameScorer] | None = None,
+        repairers: Sequence[Repairer] = (),
+        repair_policy: RepairPolicy | None = None,
         console: Console | None = None,
     ) -> None:
         """Wire the scheduler to its store, queue, backend and verifier.
@@ -108,7 +119,15 @@ class Orchestrator:
             frame_extractor: Decodes parent-take tails; required to chain.
             frame_scorer_factory: Builds a chain-frame scorer from a parent
                 take's bytes; ``None`` chains on the last frame, unscored.
+            repairers: Injected repair passes, at most one per fault kind
+                (I1: concrete repairers wired by cli); empty disables
+                ladder step 4.
+            repair_policy: Step 4 knobs; defaults to color-first at a 20%
+                span gate.
             console: Progress sink (tests pass a recording console).
+
+        Raises:
+            RaccordError: If two repairers claim the same fault kind.
         """
         self._store = store
         self._queue = queue
@@ -120,6 +139,12 @@ class Orchestrator:
         self._budgets = budgets if budgets is not None else Budgets()
         self._frame_extractor = frame_extractor
         self._frame_scorer_factory = frame_scorer_factory
+        self._repairers: dict[str, Repairer] = {}
+        for repairer in repairers:
+            if repairer.kind in self._repairers:
+                raise RaccordError(f"duplicate repairer for fault kind {repairer.kind!r}")
+            self._repairers[repairer.kind] = repairer
+        self._repair_policy = repair_policy if repair_policy is not None else RepairPolicy()
         self._console = console if console is not None else Console()
 
     # -- planning ---------------------------------------------------------------
@@ -180,6 +205,10 @@ class Orchestrator:
                 progressed += 1
             for job in self._queue.runnable("verify", limit=self._device.phase_batch_size):
                 self._run_guarded(self._run_verify, job, report)
+                progressed += 1
+            # repairers share the verifier stack's VRAM phase (M7)
+            for job in self._queue.runnable("repair", limit=self._device.phase_batch_size):
+                self._run_guarded(self._run_repair, job, report)
                 progressed += 1
             if self._queue.pending() == 0:
                 return report
@@ -318,7 +347,7 @@ class Orchestrator:
             markup=False,
         )
         if verdict.classification == "repairable":
-            self._escalate(job, take.take_id, verdict, snapshot, report)
+            self._escalate(job, take.take_id, verdict, snapshot, contract, report)
         else:
             self._queue.mark_done(job.job_id)
 
@@ -339,6 +368,7 @@ class Orchestrator:
         take_id: str,
         verdict: Verdict,
         snapshot: WorldSnapshot,
+        contract: ContractView,
         report: BatchReport,
     ) -> None:
         shot = self._store.shot(job.shot_id)
@@ -346,11 +376,17 @@ class Orchestrator:
         gpu_minutes = self._queue.shot_gpu_seconds(job.shot_id) / 60.0
         gpu_exhausted = gpu_minutes >= self._budgets.max_gpu_minutes
         if next_attempt > self._budgets.max_attempts or gpu_exhausted:
-            if not gpu_exhausted and self._substitute_chain_frame(job, take_id, report):
-                return
+            if not gpu_exhausted:
+                if self._substitute_chain_frame(job, take_id, report):
+                    return
+                # ladder step 4: patch the fault when re-rolls are spent (M7)
+                if self._schedule_repair(job, take_id, verdict, contract, report):
+                    return
             diagnosis = (
                 f"needs_human: escalation budget exhausted after {job.attempt} attempt(s) "
-                f"({gpu_minutes:.1f} gpu-minutes); last fault: {verdict.diagnosis}"
+                f"({gpu_minutes:.1f} gpu-minutes); "
+                f"ladder: {self._ladder_history(job.shot_id)}; "
+                f"last fault: {verdict.diagnosis}"
             )
             budget_scores: dict[str, JsonValue] = {
                 "budget": {
@@ -367,6 +403,12 @@ class Orchestrator:
                 f"[budget]   {shot.story_pos} needs_human after {job.attempt} attempt(s)",
                 markup=False,
             )
+            return
+        # step 4 pre-empts the re-roll for repair_first fault kinds (M7):
+        # a color match is cheaper than another render attempt
+        if self._schedule_repair(
+            job, take_id, verdict, contract, report, kinds=self._repair_policy.repair_first
+        ):
             return
         hardening = hardening_for(verdict, snapshot, next_attempt)
         payload: dict[str, JsonValue] = {
@@ -437,6 +479,141 @@ class Orchestrator:
             markup=False,
         )
         return True
+
+    # -- repair phase (ladder step 4, M7) -----------------------------------------------
+
+    def _schedule_repair(
+        self,
+        job: JobRecord,
+        take_id: str,
+        verdict: Verdict,
+        contract: ContractView,
+        report: BatchReport,
+        kinds: tuple[str, ...] | None = None,
+    ) -> bool:
+        """Enqueue one repair + re-verify for the failing take, if eligible.
+
+        Fires only when a registered repairer covers the fault kind, the
+        failing spans stay under the policy's localization gate, the
+        repairer itself agrees, and no repair of that kind ran at this
+        attempt yet — a repair that did not fix the fault must not loop;
+        the ladder moves on instead. ``kinds`` restricts eligibility to the
+        repair_first set on the pre-re-roll path.
+        """
+        plan = repair_plan(verdict, self._repair_policy, registered=frozenset(self._repairers))
+        if plan is None or (kinds is not None and plan.kind not in kinds):
+            return False
+        for existing in self._queue.jobs_for_shot(job.shot_id):
+            if (
+                existing.kind == "repair"
+                and existing.attempt == job.attempt
+                and existing.payload.get("kind") == plan.kind
+            ):
+                return False
+        if not self._repairers[plan.kind].can_repair(verdict, contract):
+            return False
+        shot = self._store.shot(job.shot_id)
+        payload: dict[str, JsonValue] = {
+            "take_id": take_id,
+            "kind": plan.kind,
+            "spans": [[start, end] for start, end in plan.spans],
+            "subjects": list(plan.subjects),
+        }
+        repair = self._queue.enqueue("repair", job.shot_id, attempt=job.attempt, payload=payload)
+        verify = self._queue.enqueue(
+            "verify", job.shot_id, attempt=job.attempt, depends_on=[repair]
+        )
+        self._queue.repoint_dependencies(job.job_id, verify)
+        self._queue.mark_done(job.job_id, outcome=f"repairable: {plan.kind} repair scheduled")
+        report.ladder_retries += 1
+        self._console.print(
+            f"[ladder]   {shot.story_pos} {plan.kind} repair queued (attempt {job.attempt})",
+            markup=False,
+        )
+        return True
+
+    def _run_repair(self, job: JobRecord, report: BatchReport) -> None:
+        """Run one repair job: a NEW immutable take with provenance (I3)."""
+        self._queue.mark_running(job.job_id)
+        raw_take = job.payload.get("take_id")
+        raw_kind = job.payload.get("kind")
+        if not isinstance(raw_take, str) or not isinstance(raw_kind, str):
+            raise RaccordError(f"repair job {job.job_id} carries no take/kind payload")
+        repairer = self._repairers.get(raw_kind)
+        if repairer is None:
+            raise RaccordError(f"no repairer registered for fault kind {raw_kind!r}")
+        take = self._store.take(raw_take)
+        spans: list[tuple[int, int]] = []
+        raw_spans = job.payload.get("spans")
+        if isinstance(raw_spans, list):
+            for item in raw_spans:
+                if (
+                    isinstance(item, list)
+                    and len(item) == 2
+                    and isinstance(item[0], int)
+                    and isinstance(item[1], int)
+                ):
+                    spans.append((item[0], item[1]))
+        raw_subjects = job.payload.get("subjects")
+        subjects = (
+            [s for s in raw_subjects if isinstance(s, str)]
+            if isinstance(raw_subjects, list)
+            else []
+        )
+        canon_refs = self._canon_refs(take, subjects)
+        draft = repairer.repair(self._store.blobs.get(take.output_blob), spans, canon_refs)
+        manifest: dict[str, JsonValue] = dict(take.manifest)
+        manifest["repair"] = {
+            "repaired_from": take.take_id,
+            "repairer_id": repairer.repairer_id,
+            "spans": [[start, end] for start, end in spans],
+            "params_hash": content_hash(draft.params),
+        }
+        repaired_id = self._store.record_take(job.shot_id, manifest, draft.video_bytes)
+        self._queue.mark_done(job.job_id, take_id=repaired_id, gpu_seconds=draft.gpu_seconds)
+        report.repaired += 1
+        shot = self._store.shot(job.shot_id)
+        self._console.print(
+            f"[repair]   {shot.story_pos} attempt {job.attempt} {raw_kind} "
+            f"→ take {repaired_id} (from {take.take_id}, {draft.gpu_seconds:.0f}s gpu)",
+            markup=False,
+        )
+
+    def _canon_refs(
+        self, take: TakeRecord, subjects: Sequence[str]
+    ) -> dict[str, tuple[bytes, ...]]:
+        """Reference-pack bytes per failing entity-state subject (repair canon)."""
+        snapshot = self._snapshot_for_take(take)
+        states = {state.state_id: state for entity in snapshot.entities for state in entity.states}
+        refs: dict[str, tuple[bytes, ...]] = {}
+        for subject in subjects:
+            if "/" not in subject:
+                continue
+            state = states.get(split_subject(subject)[1])
+            if state is None:
+                continue
+            refs[subject] = tuple(
+                self._store.blobs.get(BlobRef(ref.blob_ref)) for ref in state.references
+            )
+        return refs
+
+    def _ladder_history(self, shot_id: str) -> str:
+        """Compact ladder trail for the needs_human diagnosis (M7)."""
+        steps: list[str] = []
+        for job in self._queue.jobs_for_shot(shot_id):
+            if job.kind == "generate":
+                rank = job.payload.get("chain_rank", 0)
+                if isinstance(rank, int) and rank > 0:
+                    steps.append(f"chain rank {rank} (attempt {job.attempt})")
+                elif job.payload.get("hardening") is not None:
+                    steps.append(f"hardened re-roll (attempt {job.attempt})")
+                elif job.attempt > 1:
+                    steps.append(f"re-seed (attempt {job.attempt})")
+                else:
+                    steps.append("attempt 1")
+            elif job.kind == "repair":
+                steps.append(f"{job.payload.get('kind')} repair (attempt {job.attempt})")
+        return " -> ".join(steps)
 
     def _latest_verify_job(self, shot_id: str) -> str | None:
         verify_jobs = [j for j in self._queue.jobs_for_shot(shot_id) if j.kind == "verify"]

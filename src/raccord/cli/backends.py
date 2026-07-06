@@ -21,7 +21,8 @@ from raccord.compile.models import CapabilityProfile, ConditioningBundle
 from raccord.compile.ports import FrameExtractor, FrameScorer
 from raccord.core.errors import RaccordError
 from raccord.lint.synthetic import SyntheticVerifier, tail_scorer_for
-from raccord.orchestrate.ports import RenderBackend, RenderResult, Verifier
+from raccord.orchestrate.ports import RenderBackend, RenderResult, Repairer, Verifier
+from raccord.repair.synthetic import SyntheticColorRepairer, SyntheticIdentityRepairer
 from raccord.world.store import WorldStore
 
 BACKENDS = ("fake", "comfyui")
@@ -61,6 +62,7 @@ class BackendWiring:
     family: str
     frame_extractor: FrameExtractor
     frame_scorer_factory: Callable[[bytes], FrameScorer]
+    repairers: tuple[Repairer, ...] = ()
 
 
 def wire_backend(name: str, store: WorldStore) -> BackendWiring:
@@ -78,6 +80,9 @@ def wire_backend(name: str, store: WorldStore) -> BackendWiring:
             family=FAKE_FAMILY,
             frame_extractor=SyntheticFrameExtractor(),
             frame_scorer_factory=tail_scorer_for,
+            # ladder step 4 (M7): the fake pipeline repairs identity and
+            # tonal faults; prop inpainting stays a real-ML concern
+            repairers=(SyntheticIdentityRepairer(), SyntheticColorRepairer()),
         )
     if name == "comfyui":
         raise RaccordError(

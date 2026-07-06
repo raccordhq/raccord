@@ -1,7 +1,7 @@
 """SQLite-backed persistent job queue (L3).
 
-Jobs live in the project's ``world.db`` (schema v4) so a crash-interrupted
-batch resumes from durable state. The queue is deliberately dumb — state
+Jobs live in the project's ``world.db`` (schema v4, kinds widened in v6) so
+a crash-interrupted batch resumes from durable state. The queue is deliberately dumb — state
 transitions and dependency bookkeeping only; scheduling policy (phases,
 ladder, budgets) lives in :mod:`raccord.orchestrate.scheduler`.
 """
@@ -21,10 +21,10 @@ from raccord.core.hashing import canonical_json
 from raccord.core.ids import new_ulid
 from raccord.world.db import open_db
 
-JobKind = Literal["generate", "verify"]
+JobKind = Literal["generate", "verify", "repair"]
 JobState = Literal["queued", "running", "done", "failed"]
 
-JOB_KINDS: tuple[JobKind, ...] = ("generate", "verify")
+JOB_KINDS: tuple[JobKind, ...] = ("generate", "verify", "repair")
 
 
 @dataclass(frozen=True, slots=True)

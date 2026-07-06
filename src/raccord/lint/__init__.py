@@ -11,12 +11,14 @@ from raccord.lint.color import ColorLightingCheck
 from raccord.lint.features import ColorSignatureEmbedder
 from raccord.lint.identity import IdentityCheck
 from raccord.lint.index import StoreIndex
+from raccord.lint.judge import SemanticJudgeCheck
 from raccord.lint.models import (
     Box,
     Check,
     CheckResult,
     ColorStats,
     ContractView,
+    JudgeDecision,
     ObligationView,
     Verdict,
     WorldIndex,
@@ -35,8 +37,10 @@ __all__ = [
     "ColorStats",
     "ContractView",
     "IdentityCheck",
+    "JudgeDecision",
     "ObligationView",
     "PropPresenceCheck",
+    "SemanticJudgeCheck",
     "StoreIndex",
     "TailStabilityScorer",
     "Verdict",

@@ -89,6 +89,49 @@ def test_custody_does_not_reach_other_scenes() -> None:
     assert _custody_obligations(_world(pos, [_custody()]), pos) == []
 
 
+def _semantic_obligations(world: WorldSnapshot, pos: StoryPos) -> list[Obligation]:
+    contract = build_contract(make_shot(["e1"], pos), world, DEFAULTS)
+    return [ob for ob in contract.obligations if ob.check_id == "semantic"]
+
+
+def _conditioned_custody() -> PropCustody:
+    return PropCustody(
+        prop_entity="e2",
+        holder_entity="e1",
+        span=(StoryPos.parse("4.1"), StoryPos.parse("4.5")),
+        condition="blade visibly notched",
+    )
+
+
+def test_custody_condition_lowers_a_semantic_obligation_inside_span() -> None:
+    """M7: a custody condition is a judge-only obligation while in custody."""
+    pos = StoryPos(4, 2)
+    rule = _conditioned_custody()
+    contract = build_contract(make_shot(["e1"], pos), _world(pos, [rule]), DEFAULTS)
+    semantic = [ob for ob in contract.obligations if ob.check_id == "semantic"]
+    assert len(semantic) == 1
+    ob = semantic[0]
+    assert ob.semantic is True
+    assert ob.subject_kind == "scene"
+    assert ob.params["condition"] == "blade visibly notched"
+    assert ob.params["label"] == "dagger"
+    assert ob.provenance is not None
+    assert ob.provenance.rule_id == rule_id_for(rule)
+    # every structured obligation stays non-semantic
+    assert all(not other.semantic for other in contract.obligations if other is not ob)
+
+
+def test_custody_condition_stays_silent_outside_the_span() -> None:
+    """Outside custody the ban is structural; there is nothing to judge."""
+    pos = StoryPos(4, 7)
+    assert _semantic_obligations(_world(pos, [_conditioned_custody()]), pos) == []
+
+
+def test_custody_without_condition_lowers_no_semantic_obligation() -> None:
+    pos = StoryPos(4, 2)
+    assert _semantic_obligations(_world(pos, [_custody()]), pos) == []
+
+
 def test_two_custody_rules_in_one_scene_do_not_collide() -> None:
     pos = StoryPos(4, 2)
     second = PropCustody(

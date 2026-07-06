@@ -68,12 +68,17 @@ class PropCustody(_Frozen):
     Inside the span the prop, when visible, must appear with/on the holder;
     outside the span — in the span's scene — the prop must not appear at
     all. Spans live inside one scene: custody across scenes is two rules.
+
+    ``condition`` (M7) is an optional free-text semantic obligation on the
+    prop while in custody ("jacket visibly torn") — verified by the VLM
+    judge, since no structured check can serve it.
     """
 
     kind: Literal["prop_custody"] = "prop_custody"
     prop_entity: str
     holder_entity: str
     span: tuple[StoryPos, StoryPos]
+    condition: str | None = None
 
     @model_validator(mode="after")
     def _span_ordered_within_one_scene(self) -> "PropCustody":
@@ -136,6 +141,10 @@ def rule_params(rule: Rule) -> dict[str, JsonValue]:
     """The rule's ``RuleAdded`` params payload (everything but ``kind``)."""
     dumped: dict[str, JsonValue] = rule.model_dump(mode="json")
     del dumped["kind"]
+    # id stability across M7: a custody rule without a semantic condition
+    # must hash exactly as it did before the field existed
+    if "condition" in dumped and dumped["condition"] is None:
+        del dumped["condition"]
     return dumped
 
 

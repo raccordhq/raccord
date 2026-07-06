@@ -117,7 +117,9 @@ class Obligation(_Frozen):
     """One verifiable obligation in a continuity contract.
 
     ``provenance`` names the world rule the obligation was lowered from
-    (M6); entity-derived obligations carry none.
+    (M6); entity-derived obligations carry none. ``semantic`` (M7) marks a
+    free-text obligation only the VLM judge can answer (its ``params``
+    carry the ``condition`` text); structured checks never serve it.
     """
 
     check_id: str
@@ -126,6 +128,7 @@ class Obligation(_Frozen):
     params: dict[str, JsonValue]
     threshold: float
     provenance: RuleProvenance | None = None
+    semantic: bool = False
 
 
 class ContinuityContract(_Frozen):

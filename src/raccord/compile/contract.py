@@ -152,6 +152,20 @@ def _rule_obligations(
                     provenance=_provenance(item),
                 )
             )
+            # a custody condition is judge-only (M7): free text no structured
+            # check serves, meaningful only while the prop is in custody
+            if rule.condition and rule.contains(shot.story_pos):
+                obligations.append(
+                    Obligation(
+                        check_id="semantic",
+                        subject_kind="scene",
+                        subject_id=f"{scene}:{item.rule_id}",
+                        params={"condition": rule.condition, "label": label},
+                        threshold=effective.get("semantic", _DEFAULT_THRESHOLD),
+                        provenance=_provenance(item),
+                        semantic=True,
+                    )
+                )
         elif isinstance(rule, AxisOfAction) and rule.scene == scene:
             axis_params: dict[str, JsonValue] = {"mode": rule.anchor.mode}
             if isinstance(rule.anchor, LineBetween):

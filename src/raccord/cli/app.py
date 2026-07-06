@@ -33,6 +33,7 @@ from raccord.core.errors import RaccordError
 from raccord.core.ids import new_ulid
 from raccord.core.storypos import StoryPos
 from raccord.lint.synthetic import synthetic_embedders
+from raccord.orchestrate.ladder import RepairPolicy
 from raccord.orchestrate.queue import JobQueue
 from raccord.orchestrate.scheduler import Budgets, DeviceProfile, Orchestrator
 from raccord.report.build import build_report
@@ -560,6 +561,11 @@ def _orchestrator(
         budgets=Budgets(max_attempts=budgets.max_attempts, max_gpu_minutes=budgets.max_gpu_minutes),
         frame_extractor=wiring.frame_extractor,
         frame_scorer_factory=wiring.frame_scorer_factory,
+        repairers=wiring.repairers,
+        repair_policy=RepairPolicy(
+            repair_first=config.repair.repair_first,
+            max_repair_fraction=config.repair.max_repair_fraction,
+        ),
     )
 
 

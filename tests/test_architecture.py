@@ -16,14 +16,15 @@ ALLOWED_LAYER_IMPORTS = {
     "adapters": {"compile", "core"},
     "orchestrate": {"compile", "lint", "world", "core"},
     "lint": {"world", "core"},
+    "repair": {"lint", "world", "core"},
     "report": {"lint", "world", "core"},
-    "cli": {"core", "world", "compile", "adapters", "orchestrate", "lint", "report"},
+    "cli": {"core", "world", "compile", "adapters", "orchestrate", "lint", "repair", "report"},
 }
 
 # I5: heavy ML libraries may only be imported by implementation modules
-# behind ports, which live under adapters/ or lint/. Within those layers,
-# ports modules and package inits must stay ML-free — only impl modules
-# may import the real thing.
+# behind ports, which live under adapters/, lint/, or repair/ (M7). Within
+# those layers, ports modules and package inits must stay ML-free — only
+# impl modules may import the real thing.
 HEAVY_ML_MODULES = {
     "torch",
     "insightface",
@@ -33,7 +34,7 @@ HEAVY_ML_MODULES = {
     "imageio",
     "transformers",
 }
-HEAVY_ML_ALLOWED_LAYERS = {"adapters", "lint"}
+HEAVY_ML_ALLOWED_LAYERS = {"adapters", "lint", "repair"}
 HEAVY_ML_FORBIDDEN_STEMS = {"ports", "__init__"}
 
 

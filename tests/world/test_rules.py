@@ -57,6 +57,29 @@ def test_rules_round_trip_through_kind_and_params() -> None:
         assert rule_id_for(parsed) == rule_id_for(rule)
 
 
+def test_custody_condition_round_trips_and_keeps_condition_free_ids_stable() -> None:
+    """M7: adding the optional condition field must not shift existing ids."""
+    plain = _custody()
+    conditioned = PropCustody(
+        prop_entity="prop-1",
+        holder_entity="char-1",
+        span=(StoryPos.parse("4.1"), StoryPos.parse("4.5")),
+        condition="jacket visibly torn",
+    )
+    # a None condition never enters the hashed params payload
+    assert "condition" not in rule_params(plain)
+    assert rule_params(conditioned)["condition"] == "jacket visibly torn"
+    assert rule_id_for(plain) != rule_id_for(conditioned)
+
+    parsed = parse_rule("prop_custody", rule_params(conditioned))
+    assert isinstance(parsed, PropCustody)
+    assert parsed.condition == "jacket visibly torn"
+    reparsed_plain = parse_rule("prop_custody", rule_params(plain))
+    assert isinstance(reparsed_plain, PropCustody)
+    assert reparsed_plain.condition is None
+    assert rule_id_for(reparsed_plain) == rule_id_for(plain)
+
+
 def test_custody_span_must_be_ordered_and_single_scene() -> None:
     with pytest.raises(ValueError):
         _custody(span_from="4.5", span_to="4.1")

@@ -83,6 +83,46 @@ for `world.compute_embeddings`) are pure numpy + PIL.
 - The generator must be unloaded before the verifier stack loads on a single
   24 GB-class GPU; that phase scheduling is the M4 orchestrator's job.
 
+## Repair passes + semantic judge (M7)
+
+Ladder step 4 and the semantic judge sit behind ports too
+(`raccord.repair.ports`, `raccord.lint.ports.VLMJudge`); the fake pipeline
+ships deterministic repairers (`raccord.repair.synthetic`) and tests use
+`FakeJudge`. Real candidates, none wired yet and none imported anywhere in
+the library or tests:
+
+### Repairers (`raccord.repair.ports` port families)
+
+| Port | Candidates | VRAM (approx) |
+|------|-----------|----------------|
+| `FaceRestorer` | GFPGAN v1.4, CodeFormer | ~2 GB |
+| `IdentitySwapper` | insightface `inswapper_128` (+ ArcFace already loaded for the identity check) | ~1 GB |
+| `VideoInpainter` | ProPainter (flow-guided), or SAM2-masked per-frame LaMa for short spans | ~4–6 GB (ProPainter at 480p; run it standalone in the verify phase) |
+| `ColorMatcher` | scene-referred histogram/LUT match (pure numpy — no weights needed); learned option: NeuralPreset-class | 0 GB for the numpy matcher |
+
+A real `Repairer` implementation should decode frames with
+`ImageIoVideoReader`, apply the port-family model inside the failing spans
+only, and re-encode; hash its parameters into `RepairedDraft.params` so the
+repaired take's `params_hash` provenance stays reproducible.
+
+### VLM judge (`raccord.lint.ports.VLMJudge`)
+
+Candidates that answer constrained JSON reliably at 7B-and-under, in the
+verifier envelope with 4-bit quantization: Qwen2.5-VL-7B (~6 GB @ 4-bit),
+LLaVA-OneVision-7B, or Moondream2 (~2 GB) for yes/no questions. Enforce the
+reply format with grammar-constrained decoding (llama.cpp GBNF or
+`outlines`); `SemanticJudgeCheck` still validates and retries once, then
+records `undecidable`. Ration via `judge.max_judge_calls` in
+`.raccord/config.json`.
+
+### VRAM plan
+
+Repairers and the judge load in the VERIFY phase alongside the verifier
+stack (~1–2 GB detection/embedding + judge + at most one repairer). Face
+restore/swap plus a quantized judge fits the blueprint's ~4–6 GB verifier
+envelope; ProPainter-class video inpaint should run as its own repair batch
+with the judge unloaded.
+
 ## Rules that keep CI green
 
 - Importing `raccord.lint.impl_ml` without the extra raises `RaccordError`
@@ -91,3 +131,6 @@ for `world.compute_embeddings`) are pure numpy + PIL.
   `tests/lint/fakes.py`. The architecture test
   (`tests/test_architecture.py`) enforces that heavy ML imports appear only
   in impl modules under `adapters/` and `lint/`.
+- M7 repair/judge models follow the same pattern: real implementations
+  belong in impl modules behind the `repair/` and `lint/` ports, never in
+  tests.

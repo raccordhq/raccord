@@ -9,7 +9,7 @@ Raccord is a local-first continuity engine for generative video: the user define
 4. **docs/PROGRESS.md** — milestone status table; **docs/adr/** — architecture decisions.
 
 ## Layer map
-Strict downward imports only: cli→any; report→lint,world,core; lint→world,core; orchestrate→compile,lint,world,core; compile→world,core; adapters→compile,core; world→core; core→nothing.
+Strict downward imports only: cli→any; report→lint,world,core; repair→lint,world,core; lint→world,core; orchestrate→compile,lint,world,core; compile→world,core; adapters→compile,core; world→core; core→nothing.
 
 ## INVARIANTS
 - I1 Layer imports flow downward only (rule above). No cycles.

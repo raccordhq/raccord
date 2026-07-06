@@ -1,4 +1,4 @@
-"""Escalation ladder steps 1–3: re-seed, harden, substitute the chain frame.
+"""Escalation ladder steps 1–4: re-seed, harden, substitute, repair.
 
 Bounded and cheaper-first (blueprint): attempt 2 re-seeds (the attempt index
 feeds the seed policy, nothing else changes); attempt 3 additionally passes
@@ -7,16 +7,20 @@ first failing ladder-addressable fault. Step 3 (M5) fires once attempts are
 exhausted on a CHAINED shot whose used chain frame scored poorly: the shot
 re-enqueues at the SAME attempt (the seed must not move — the retry bundle
 differs only in ``chain_frame``) with the next-best tail candidate, bounded
-by the candidate count and the GPU budget. Steps 4–5 (targeted repair,
-human) are later milestones — exhausting the budget here is a normal,
-visible outcome (``needs_human``), never a silent retry.
+by the candidate count and the GPU budget. Step 4 (M7) schedules a targeted
+repair pass when a registered repairer covers the fault kind and the
+failing spans stay localized; ``repair_first`` kinds (color by default —
+a color match is cheaper than a re-roll) repair BEFORE re-rolling. Step 5
+(human) stays a normal, visible outcome (``needs_human``), never a silent
+retry.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 
 from raccord.compile.models import Hardening
 from raccord.compile.passes import chain_candidate_order
-from raccord.lint.models import Verdict, split_subject
+from raccord.lint.models import FrameSpan, Verdict, split_subject
 from raccord.lint.verdict import LADDER_ADDRESSABLE
 from raccord.world.view import WorldSnapshot
 
@@ -52,6 +56,117 @@ def chain_substitution_rank(scores: Sequence[float], used_rank: int) -> int | No
     if next_rank >= len(order):
         return None
     return next_rank
+
+
+REPAIR_KIND_BY_CHECK: Mapping[str, str] = {
+    "identity": "identity",
+    "prop_presence": "prop",
+    "prop_custody": "prop",
+    "color": "color",
+}
+"""Which repair port family serves which failing check (blueprint step 4).
+
+Identity faults → face restore/identity swap; prop faults → localized
+inpaint; tonal faults → scene-referred color match. Appearance and style
+faults have no targeted repair — a wobbling look is a re-roll concern.
+"""
+
+DEFAULT_MAX_REPAIR_FRACTION = 0.2
+"""Repair-localization gate: failing spans must cover less of the clip.
+
+Deliberately stricter than the verdict engine's repairable ceiling (0.25):
+faults between the two re-roll but are never patched — a repair that large
+is a new render wearing provenance.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class RepairPolicy:
+    """Ladder step 4 knobs (M7).
+
+    ``repair_first`` fault kinds repair BEFORE re-rolling (color by
+    default: a color match is cheaper than a re-roll); everything else
+    repairs only once steps 1–3 are exhausted.
+    """
+
+    repair_first: tuple[str, ...] = ("color",)
+    max_repair_fraction: float = DEFAULT_MAX_REPAIR_FRACTION
+
+
+@dataclass(frozen=True, slots=True)
+class RepairPlan:
+    """What one repair job would fix: fault kind, spans, failing subjects."""
+
+    kind: str
+    spans: tuple[FrameSpan, ...]
+    subjects: tuple[str, ...]
+
+
+def _merge_spans(covered: Collection[int]) -> tuple[FrameSpan, ...]:
+    """Merge covered frame indices into maximal half-open spans."""
+    spans: list[FrameSpan] = []
+    start: int | None = None
+    previous = -2
+    for idx in sorted(covered):
+        if start is None:
+            start = previous = idx
+            continue
+        if idx == previous + 1:
+            previous = idx
+            continue
+        spans.append((start, previous + 1))
+        start = previous = idx
+    if start is not None:
+        spans.append((start, previous + 1))
+    return tuple(spans)
+
+
+def repair_plan(
+    verdict: Verdict, policy: RepairPolicy, registered: Collection[str]
+) -> RepairPlan | None:
+    """Ladder step 4 decision: the repair one job would run, or ``None``.
+
+    Deterministic: fault kinds are considered in the verdict's check order;
+    the first kind that has a registered repairer AND whose failing spans
+    stay under the policy's localization gate wins. One plan repairs one
+    fault kind — a mixed-fault take that also needs a re-roll is not worth
+    patching first.
+
+    Args:
+        verdict: The ``repairable`` verdict being escalated.
+        policy: Span-localization gate (and repair_first, decided upstream).
+        registered: Fault kinds a repairer is registered for.
+    """
+    by_kind: dict[str, list[tuple[FrameSpan, ...]]] = {}
+    subjects_by_kind: dict[str, list[str]] = {}
+    totals: dict[str, int] = {}
+    order: list[str] = []
+    for result in verdict.per_check:
+        if not result.failing_spans:
+            continue
+        kind = REPAIR_KIND_BY_CHECK.get(result.check_id)
+        if kind is None:
+            continue
+        if kind not in by_kind:
+            order.append(kind)
+        by_kind.setdefault(kind, []).append(result.failing_spans)
+        subjects_by_kind.setdefault(kind, []).append(result.subject_id)
+        totals[kind] = max(totals.get(kind, 0), int(result.per_frame.shape[0]))
+    for kind in order:
+        if kind not in registered:
+            continue
+        total = totals[kind]
+        covered = {
+            idx
+            for spans in by_kind[kind]
+            for start, end in spans
+            for idx in range(start, min(end, total))
+        }
+        if total == 0 or len(covered) / total >= policy.max_repair_fraction:
+            continue
+        subjects = tuple(sorted({subject for subject in subjects_by_kind[kind] if "/" in subject}))
+        return RepairPlan(kind=kind, spans=_merge_spans(covered), subjects=subjects)
+    return None
 
 
 _FALLBACK_ATTRIBUTE = {"identity": "eyes", "color": "lighting"}

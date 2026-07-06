@@ -56,10 +56,10 @@ def _rotate(vector: tuple[float, ...], angle: float) -> tuple[float, ...]:
     )
 
 
-def drift_result(result: RenderResult) -> RenderResult:
+def drift_result(result: RenderResult, drift_frames: int = DRIFT_FRAMES) -> RenderResult:
     """Rotate the face identities of a render's tail frames past threshold."""
     clip = decode_clip(result.video_bytes)
-    drift_from = len(clip.frames) - DRIFT_FRAMES
+    drift_from = len(clip.frames) - drift_frames
     frames = []
     for idx, frame in enumerate(clip.frames):
         if idx < drift_from:
@@ -95,11 +95,18 @@ class DriftingBackend(AdapterRenderBackend):
     """Fake backend that persistently drifts identities at the clip tail.
 
     Every attempt drifts (the fault never self-heals), so the ladder runs
-    its full course: re-seed, harden, exhaust.
+    its full course: re-seed, harden, exhaust. ``drift_frames`` sizes the
+    fault relative to the M7 repair gate (20% of 32 frames) and the
+    repairable ceiling (25%): 5 is repair-localized, 7 is repairable but
+    too widespread to patch.
     """
 
+    def __init__(self, adapter: FakeBackend, drift_frames: int = DRIFT_FRAMES) -> None:
+        super().__init__(adapter)
+        self._drift_frames = drift_frames
+
     def render(self, bundle: ConditioningBundle) -> RenderResult:
-        return drift_result(super().render(bundle))
+        return drift_result(super().render(bundle), self._drift_frames)
 
 
 class FlakyFirstRenderBackend(AdapterRenderBackend):
@@ -171,6 +178,48 @@ class ChainSeamBackend(AdapterRenderBackend):
         if self._seam_blob is None:
             self._seam_blob = blob
         return drift_result(result) if blob == self._seam_blob else result
+
+
+class ColorFaultBackend(AdapterRenderBackend):
+    """Uniform scene tone with a persistent, localized tonal excursion (M7).
+
+    Every render comes back with base colors forced to the scene canon,
+    except a fixed span shifted off-tone — the localized color fault the
+    ladder's repair-first path exists to fix without a re-roll. Faces are
+    untouched, so identity and appearance stay canonical.
+    """
+
+    def __init__(
+        self,
+        adapter: FakeBackend,
+        canon: tuple[int, int, int],
+        shifted: tuple[int, int, int],
+        span: tuple[int, int],
+    ) -> None:
+        super().__init__(adapter)
+        self._canon = canon
+        self._shifted = shifted
+        self._span = span
+
+    def render(self, bundle: ConditioningBundle) -> RenderResult:
+        result = super().render(bundle)
+        clip = decode_clip(result.video_bytes)
+        start, end = self._span
+        frames = tuple(
+            SyntheticFrame(
+                base_color=self._shifted if start <= idx < end else self._canon,
+                faces=frame.faces,
+            )
+            for idx, frame in enumerate(clip.frames)
+        )
+        recolored = encode_clip(SyntheticClip(fps=clip.fps, frames=frames))
+        return RenderResult(
+            video_bytes=recolored,
+            gpu_seconds=result.gpu_seconds,
+            backend_graph_hash=result.backend_graph_hash,
+            template_id=result.template_id,
+            template_version=result.template_version,
+        )
 
 
 class ExplodingBackend(AdapterRenderBackend):

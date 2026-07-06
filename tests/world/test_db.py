@@ -88,6 +88,56 @@ def test_v1_database_upgrades_to_v2_preserving_rows(tmp_project: Path) -> None:
         upgraded.close()
 
 
+def test_v5_queue_rows_survive_the_v6_jobs_rebuild(tmp_project: Path) -> None:
+    """The v6 kind-widening rebuild keeps job rows, edges, and order (M7)."""
+    path = tmp_project / "world.db"
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    for script in db_module._migrations()[:5]:
+        conn.executescript(script)
+    conn.execute("PRAGMA user_version = 5")
+    conn.execute(
+        "INSERT INTO shots (id, story_pos, expected, framing) VALUES ('s1', '1.1', '[]', 'close')"
+    )
+    conn.execute(
+        "INSERT INTO jobs (id, kind, shot_id, attempt, state, gpu_seconds) "
+        "VALUES ('j1', 'generate', 's1', 1, 'done', 30.0)"
+    )
+    conn.execute(
+        "INSERT INTO jobs (id, kind, shot_id, attempt, state) "
+        "VALUES ('j2', 'verify', 's1', 1, 'queued')"
+    )
+    conn.execute("INSERT INTO job_deps (job_id, depends_on) VALUES ('j2', 'j1')")
+    conn.commit()
+    conn.close()
+
+    upgraded = open_db(path)
+    try:
+        assert int(upgraded.execute("PRAGMA user_version").fetchone()[0]) == (
+            db_module.LATEST_SCHEMA_VERSION
+        )
+        rows = upgraded.execute("SELECT id, kind, state, gpu_seconds FROM jobs ORDER BY rowid")
+        assert [tuple(row) for row in rows.fetchall()] == [
+            ("j1", "generate", "done", 30.0),
+            ("j2", "verify", "queued", 0.0),
+        ]
+        deps = upgraded.execute("SELECT job_id, depends_on FROM job_deps").fetchall()
+        assert [tuple(dep) for dep in deps] == [("j2", "j1")]
+        # the rebuilt constraint admits repair jobs and still rejects junk
+        upgraded.execute(
+            "INSERT INTO jobs (id, kind, shot_id, attempt, state) "
+            "VALUES ('j3', 'repair', 's1', 1, 'queued')"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            upgraded.execute(
+                "INSERT INTO jobs (id, kind, shot_id, attempt, state) "
+                "VALUES ('j4', 'paint', 's1', 1, 'queued')"
+            )
+    finally:
+        upgraded.close()
+
+
 def test_newer_schema_rejected(tmp_project: Path) -> None:
     path = tmp_project / "world.db"
     open_db(path).close()
