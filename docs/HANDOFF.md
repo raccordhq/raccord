@@ -3,62 +3,62 @@
 > Read this first in every new session. Overwritten by /handoff.
 
 ## Current milestone + status
-M7 done, committed (`0c213a6`). check.sh green (ruff, mypy --strict, 412
-CPU-only tests). Tree clean EXCEPT untracked `docs/Raccord.lnk` — a stray
-Windows shortcut, not ours; deliberately left out of the commit (delete or
-gitignore it). M8 has no spec yet (docs/milestones/M8.md) — stop and say so
-if asked to implement it early.
+M8 done, committed (`24e6a13`). check.sh green (ruff, mypy --strict, 472
+CPU-only tests + 1 designed skip: hunyuan i2v conformance — that family is
+T2V-only). Tree clean; the stray docs/Raccord.lnk from last session was
+deleted. M9 has no spec yet (docs/milestones/M9.md) — stop and say so if
+asked to implement it early.
 
 ## Just completed (this session)
-- New repair layer (src/raccord/repair/): Repairer protocol + port families
-  (FaceRestorer/IdentitySwapper, VideoInpainter, ColorMatcher), synthetic
-  identity/color repairers; layer map now repair→lint,world,core.
-- Ladder step 4 (orchestrate/ladder.py repair_plan + RepairPolicy,
-  scheduler.py): repair jobs (schema v6 widens the kind CHECK) run in the
-  verify phase; repaired takes = NEW immutable takes with {repaired_from,
-  repairer_id, spans, params_hash} provenance, re-verified like any take
-  (I3). Span gate 0.2 (< repairable 0.25); repair_first=("color",)
-  pre-empts the re-roll; repair GPU-seconds hit the shot budget;
-  needs_human diagnosis now carries the full ladder history.
-- Semantic judge: VLMJudge port (lint/ports.py), SemanticJudgeCheck
-  (lint/judge.py: constrained JSON, retry once → undecidable, hard call
-  cap), VerdictEngine dead-band → judge arbitration; judge-dependent pass
-  caps at pass_with_warnings; judge/undecided persisted in verdict scores.
-  PropCustody.condition lowers a semantic obligation inside the span only.
-- Config (cli/config.py RepairConfig/JudgeConfig) + CLI wiring of the
-  synthetic repairers; real-ML candidates appended to docs/ml-setup.md.
+- Multi-family backends: ComfyUIAdapter parameterized by family; template
+  routing is family data (t2v_template/i2v_template in data/<family>.json,
+  null i2v ⇔ supports_i2v=false). New ltx2 + hunyuan families: capability
+  profiles, identity templates (ltx2.j2/hunyuan.j2), thresholds, workflow
+  templates ltx2_t2v/ltx2_i2v/hunyuan_t2v.
+- Conformance suite (tests/adapters/test_conformance.py) over the three
+  families; wan lowering pinned byte-for-byte by golden hashes in
+  tests/adapters/test_wan_regression.py.
+- Reproducibility guard (adapters/registry.py): lower() refuses unpinned /
+  hash-mismatched models; ComfyUIAdapter requires pins, FakeBackend takes
+  them optionally (CLI wires the project registry in).
+- Model registry CLI: raccord model scan/list/verify; schema v7 adds
+  model_registry.source_path; sha256_file streams; drift never re-pins.
+- New export layer (export→world,core; layer map updated in CLAUDE.md +
+  tests/test_architecture.py): raccord export <pattern> --format
+  otio|edl|fcpxml --dir <out>. Accepted takes in story order, deterministic
+  media names (s04_sh02_t3_91c2.mp4), per-clip {take_id, bundle_hash,
+  verdict, attempts}, labeled gaps + export_report.json, byte-identical
+  repeated exports.
 
 ## Known gaps / TODOs
-- No prop (inpaint) synthetic repairer: REPAIR_KIND_BY_CHECK maps custody/
-  presence→"prop" but cli/backends.py wires identity+color only.
-- Judge unwired in SyntheticVerifier (lint/synthetic.py): semantic
-  obligations surface as undecided in the fake pipeline (fixture-covered);
-  JudgeConfig (max_judge_calls, dead_band) not yet threaded from cli/app.py
-  into VerdictEngine/SemanticJudgeCheck.
-- No real-ML repair/judge impls; candidates + VRAM plan in docs/ml-setup.md.
-- Carried: intra-clip stability check (blueprint L4) not built; real HTTP
-  ComfyClient (cli/backends.py); EDL/FCPXML/OTIO export + dashboard (L5);
-  character-color obligations unchecked (lint/color.py = locations);
-  geometry/axis/style unchecked in fake pipeline; wardrobe/lighting_setup
-  descriptors; registry capabilities write-only; CLI reject path;
-  scripts/smoke_ml.py untested without [ml].
+- Real HTTP ComfyClient still unwired (cli/backends.py raises for comfyui);
+  ltx2/hunyuan workflow graphs are plausible placeholders pending
+  validation against real ComfyUI node packs.
+- Prop (inpaint) synthetic repairer unwired (cli/backends.py: identity +
+  color only); judge unwired in SyntheticVerifier (lint/synthetic.py) and
+  JudgeConfig not threaded from cli/app.py into VerdictEngine.
+- Carried: intra-clip stability check (blueprint L4); L5 dashboard extras
+  (take room, world browser — export now exists); character-color
+  obligations unchecked (lint/color.py = locations); geometry/axis/style
+  unchecked in fake pipeline; wardrobe/lighting_setup descriptors; registry
+  capabilities column write-only; CLI take-reject path missing (feedback
+  API supports it); scripts/smoke_ml.py untested without [ml].
 
-## Next milestone: M8 (spec pending)
-Blueprint remainders, likely: intra-clip stability check (also scores chain
-candidates), real ComfyClient, L5 review/report + EDL/FCPXML/OTIO export.
-First steps once the spec lands: read it against BLUEPRINT L4/L5, then plan
-per /milestone.
+## Next milestone: M9 (spec pending)
+Blueprint remainders, likely: real HTTP ComfyClient (renders the new
+families for real), intra-clip stability check, L5 dashboard/take room,
+ComfyUI node pack or Python API. Read the spec against BLUEPRINT L3–L5,
+then plan per /milestone.
 
 ## Session decisions not yet in BLUEPRINT/ADRs (ADR candidates)
-- Repairer.repair consumes VIDEO BYTES (like Verifier.verify), not frames —
-  re-encoding is format-specific; frames live at the port families.
-- Orchestrate mirrors Repairer structurally in orchestrate/ports.py (no
-  orchestrate→repair import edge, same seam pattern as adapters).
-- Repair gate (0.2) deliberately stricter than repairable (0.25): faults
-  between the two re-roll but are never patched.
-- One repair per (shot, kind, attempt): termination never depends on the
-  GPU budget alone; a failed repair falls back to the normal ladder.
-- A None custody condition is excluded from the hashed rule params, so
-  pre-M7 rule ids stay stable (world/rules.py rule_params).
-- Undecided/judge-passed obligations never yield a clean pass; the judge
-  cap counts questions (not retries) and capped asks land in provenance.
+- Identity-template segment keys (hair/eyes/…) are shared across families:
+  the ladder's hardening vocabulary is family-independent by construction.
+- Adapter pin guard is structural (PinnedModel protocol) so adapters never
+  import world (I1); it compares hashes against the registry and never
+  re-hashes files at lower time — re-hashing is model verify's job.
+- Export acceptance: latest feedback on a take decides (a later reject
+  rescinds an accept); the most recently accepted take per shot exports.
+- Export gaps take the lower-median clip length (fallback 48 frames);
+  timeline rate defaults to 24 fps because EDL needs SMPTE timecode.
+- EDL/FCPXML ship via plugin packages (otio-cmx3600-adapter,
+  otio-fcpx-xml-adapter) — OTIO 0.18 core only bundles otio_json.
