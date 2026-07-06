@@ -3,64 +3,60 @@
 > Read this first in every new session. Overwritten by /handoff.
 
 ## Current milestone + status
-M3 and M4 done, committed (`2c48416`, `69641cb`), tagged **v0.1.0** — Phase 0
-complete. Working tree clean; check.sh green (ruff, mypy --strict, 279
-CPU-only tests). M5 is next; its spec (docs/milestones/M5.md) does not exist
-yet — stop and say so if asked to implement it before the spec arrives.
+M5 done, committed (`2b2ffee`). Working tree clean; check.sh green (ruff,
+mypy --strict, 332 CPU-only tests). M6 has no spec yet
+(docs/milestones/M6.md) — stop and say so if asked to implement it early.
 
 ## Just completed (this session)
-- M3: continuity linter v0 — IdentityCheck (detect→IoU track→embed→cosine
-  assignment→drift spans), pure-numpy ColorLightingCheck (canon + sibling
-  stats), VerdictEngine (repairable = localized ladder-addressable spans),
-  TailStabilityScorer fulfilling the M2 FrameScorer port, verdict/feedback
-  persistence (schema v3), [ml]-guarded SCRFD/ArcFace wiring.
-- M4: persistent JobQueue + phase scheduler with ladder steps 1–2 and hard
-  budgets → fail(needs_human); compile hardening hook; fake backend +
-  synthetic verifier pipeline; typer CLI (init…rerender, take accept/
-  override); worst-first HTML report with SVG sparklines.
-- Both went through multi-agent adversarial review; all confirmed findings
-  fixed — headline: chained children now re-point their dependency edge to
-  the ladder retry's verify job instead of permanently failing.
+- AppearanceStyleCheck (src/raccord/lint/appearance.py): ObjectDetector-located
+  subject crops + full frames through the world Embedder port vs entity
+  appearance vectors and the project Style vector; no-canon subjects surface
+  as unchecked, never fail.
+- PropPresenceCheck (src/raccord/lint/props.py): presence per contracted prop
+  + prop_custody scene rules; "missing/spawned prop ... from frame N to M".
+- Contracts now emit appearance (character/prop) and prop_presence (prop)
+  obligations with a `label` param = entity.name.lower() (compile/contract.py).
+- Ladder step 3 (orchestrate/ladder.py, scheduler.py): after attempts exhaust
+  on a chained shot whose used chain frame scored < POOR_TAIL_SCORE (0.8),
+  re-enqueue at the SAME attempt with chain_rank+1 and the take's hardening
+  carried forward — bundle differs only in chain_frame (tested).
+- Calibration v1 (compile/calibration.py): pure fold of feedback history over
+  family defaults (±0.02/event, clamp default ±0.1; monotone/bounded/
+  convergent via hypothesis); snapshot into manifest["thresholds"] at render,
+  pinned at verify; `plan` previews live calibration.
+- Synthetic pipeline serves the new checks: fake backend paints appearance
+  vectors; detection = exact painted-identity match vs the label's pack.
+- Real-ML: OpenClipAppearanceEmbedder + OwlV2ObjectDetector (lint/impl_ml.py),
+  scripts/smoke_ml.py, docs/ml-setup.md; [ml] grew torch/open-clip/transformers.
 
 ## Known gaps / TODOs
-- Real HTTP ComfyClient still missing; `render --backend comfyui` errors
-  clearly (src/raccord/cli/backends.py; port in src/raccord/adapters/ports.py).
-- Ladder steps 3–5 deferred (src/raccord/orchestrate/ladder.py): chain-frame
-  substitution, targeted repair, human queue.
-- Appearance + prop-presence checks missing: character color and prop
-  obligations surface as "unchecked" in verdicts (src/raccord/lint/verdict.py).
-- Calibration is data-only: verdicts_feedback rows accumulate, no logic yet
-  (src/raccord/world/schema_v3.sql; M5).
-- Registry `capabilities` column still write-only (ADR-0002 §5); scheduler
-  reads the family data file instead (src/raccord/orchestrate/scheduler.py).
-- Fake backend reproduces identity exactly only when a state's selected refs
-  equal its pack (src/raccord/adapters/fake_backend.py, documented).
-- Wardrobe/lighting_setup descriptors undefined; scenes table unused; no
-  EDL/OTIO export yet (L5). `render` always re-renders matching shots.
+- Style obligations stay unchecked in the FAKE pipeline (nothing frame-wide to
+  embed; lint fixtures cover the path) — src/raccord/lint/synthetic.py.
+- Character-color obligations still unchecked (ColorLightingCheck serves
+  locations only) — src/raccord/lint/color.py.
+- scripts/smoke_ml.py + OWLv2/open_clip API use untested without the [ml] env.
+- Real HTTP ComfyClient still missing (src/raccord/cli/backends.py); ladder
+  steps 4–5 deferred (orchestrate/ladder.py); registry `capabilities` column
+  write-only; wardrobe/lighting_setup descriptors undefined; no EDL/OTIO (L5).
+- CLI has no reject path (calibration's "tighten" only reachable via store API).
 
-## Next milestone: M5 (appearance/prop checks, ladder 3, calibration)
-Likely first steps once docs/milestones/M5.md lands:
-1. Appearance check behind a DINOv2/SigLIP-class port + fake (serves the
-   currently-unchecked character color/appearance obligations).
-2. Prop presence via an open-vocab detector port (contract-driven queries).
-3. Ladder step 3 (chain-frame substitution) in orchestrate/ladder.py.
-4. Threshold calibration from verdicts_feedback accept/override history.
+## Next milestone: M6 (spec pending)
+Blueprint remainders, likely: geometry/screen-grammar + intra-clip stability
+checks, semantic judge (escalation-only VLM), ladder steps 4–5, real
+ComfyClient, L5 export (EDL/FCPXML/OTIO). First steps once the spec lands:
+read it against BLUEPRINT L4/L5, then plan per /milestone.
 
-## Session decisions not yet in BLUEPRINT/ADRs (ADR candidates for M5)
-- needs_human = verdict classification "fail" + diagnosis prefix
-  "needs_human:" + job outcome; the schema CHECK enum is unchanged.
-- lint consumes L2 contracts via structural protocols (ContractView) to
-  honor I1; consider moving contract types to core — report hits the same
-  wall in M5.
-- `take override` records feedback action "accept" with an "override:" note;
-  there is no reject path in the CLI yet.
-- Take manifests carry extras (attempt, project_id, family, hardening,
-  chain_source_take, gpu_seconds, rerender_of) that rerender depends on.
-- Verify recompiles the contract at the take's stored world_version (I4),
-  but canonical embeddings are always current — they are derived data.
-- Ladder attribute policy: identity→marks (fallback eyes), color→palette.
-- Still un-ADR'd from M1/M2: create_entity auto-creates a "default" state;
-  snapshot hashes are content-only while versions hash stored payload bytes.
+## Session decisions not yet in BLUEPRINT/ADRs (ADR candidates)
+- Step-3 semantics: same attempt (seed frozen), hardening carried forward,
+  bounded by tail candidates (8) + gpu budget; fires only after steps 1–2.
+- chain_rank + thresholds are manifest extras; rerender replays both.
+- Calibration is derived state (fold over verdicts_feedback join) — no v5
+  schema; overrides detected by classification (accept on repairable/fail),
+  not the "override: " note.
+- LADDER_ADDRESSABLE grew appearance/prop_presence/prop_custody; scene-level
+  faults re-seed but never drive hardening hints.
+- Synthetic detection uses CURRENT state pack refs (matches the "canonical
+  embeddings are always current" precedent).
 
-No /checkpoint needed — the tree is clean and both milestones are committed
-and tagged. Run /clear before the next milestone prompt.
+Tree is clean and M5 is committed — no /checkpoint needed. Run /clear before
+the next milestone prompt.
