@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import cast, get_args
 
 import typer
+import uvicorn
+from fastapi import FastAPI
 from pydantic import TypeAdapter, ValidationError
 
 from raccord.cli.backends import BackendWiring, wire_backend
@@ -39,10 +41,13 @@ from raccord.orchestrate.ladder import RepairPolicy
 from raccord.orchestrate.queue import JobQueue
 from raccord.orchestrate.scheduler import Budgets, DeviceProfile, Orchestrator
 from raccord.report.build import build_report
+from raccord.report.feedback import accept_take, override_take
+from raccord.report.worldtext import describe_rule, entity_names, timeline_entries
+from raccord.ui.facade import OnProgress, OrchestratorFacade
+from raccord.ui.server import create_app
 from raccord.world.descriptors import Descriptor
-from raccord.world.events import ReferenceRole, RuleAdded, RuleRetired, StateSwitchedAt
+from raccord.world.events import ReferenceRole
 from raccord.world.rules import (
-    RULE_KINDS,
     AxisOfAction,
     EstablishedByFirstPass,
     LightingContinuity,
@@ -50,10 +55,9 @@ from raccord.world.rules import (
     PropCustody,
     Rule,
     StyleLock,
-    parse_rule,
 )
 from raccord.world.shots import Framing
-from raccord.world.store import RuleRow, TakeRecord, VerdictRecord, WorldStore
+from raccord.world.store import TakeRecord, WorldStore
 from raccord.world.view import WorldVersion
 
 app = typer.Typer(no_args_is_help=True, help="Raccord: local-first continuity engine.")
@@ -270,7 +274,7 @@ def rule_list(project: Path = _PROJECT_OPTION) -> None:
         if not rows:
             typer.echo("no rules")
             return
-        names = _entity_names(store)
+        names = entity_names(store)
         for row in rows:
             if row.retired_at is not None:
                 status = f"retired at {row.retired_at}"
@@ -278,7 +282,7 @@ def rule_list(project: Path = _PROJECT_OPTION) -> None:
                 status = "retired"
             else:
                 status = "active"
-            typer.echo(f"{row.rule_id}  {_describe_rule(row, names)}  [{status}]")
+            typer.echo(f"{row.rule_id}  {describe_rule(row, names)}  [{status}]")
 
 
 @rule_app.command("retire")
@@ -302,7 +306,7 @@ def timeline(
 ) -> None:
     """The continuity timeline: state switches, rule spans, retirements."""
     with _guard(), WorldStore(project) as store:
-        entries = _timeline_entries(store)
+        entries = timeline_entries(store)
         if scene is not None:
             entries = [entry for entry in entries if entry[0].scene == scene]
         if not entries:
@@ -310,10 +314,6 @@ def timeline(
             return
         for pos, _order, text in sorted(entries, key=lambda entry: (entry[0], entry[1])):
             typer.echo(f"{pos!s:<8} {text}")
-
-
-def _entity_names(store: WorldStore) -> dict[str, str]:
-    return {e.entity_id: e.name for e in store.world().at("0.0").entities}
 
 
 def _build_rule(
@@ -369,83 +369,6 @@ def _build_rule(
         f"unknown rule type {kind!r}; expected axis-of-action | prop-custody | "
         "lighting | style-lock"
     )
-
-
-def _describe_rule(row: RuleRow, names: dict[str, str]) -> str:
-    if row.kind not in RULE_KINDS:
-        return f"{row.kind} {json.dumps(row.params, sort_keys=True)}"
-    rule = parse_rule(row.kind, row.params)
-    if isinstance(rule, PropCustody):
-        prop = names.get(rule.prop_entity, rule.prop_entity)
-        holder = names.get(rule.holder_entity, rule.holder_entity)
-        return f"PropCustody: {prop} with {holder} {rule.span[0]}–{rule.span[1]}"
-    if isinstance(rule, AxisOfAction):
-        if isinstance(rule.anchor, LineBetween):
-            pair = (
-                f"{names.get(rule.anchor.entity_a, rule.anchor.entity_a)}"
-                f"-{names.get(rule.anchor.entity_b, rule.anchor.entity_b)}"
-            )
-            anchor = f"line {pair}"
-        else:
-            anchor = "established by first pass"
-        return f"AxisOfAction: scene {rule.scene}, {anchor}"
-    if isinstance(rule, LightingContinuity):
-        return f"LightingContinuity: scene {rule.scene}, {rule.tolerance_profile}"
-    style_name = names.get(rule.style_entity, rule.style_entity)
-    where = "project-wide" if rule.scope == "project" else f"scene {rule.scene}"
-    return f"StyleLock: {style_name}, {where}"
-
-
-def _timeline_entries(store: WorldStore) -> list[tuple[StoryPos, int, str]]:
-    names = _entity_names(store)
-    snapshot = store.world().at("0.0")
-    state_names = {s.state_id: s.name for e in snapshot.entities for s in e.states}
-    entries: list[tuple[StoryPos, int, str]] = []
-    for order, event in enumerate(store.events()):
-        if isinstance(event, StateSwitchedAt):
-            entity = names.get(event.entity_id, event.entity_id)
-            state = state_names.get(event.state_id, event.state_id)
-            entries.append((event.story_pos, order, f"{entity} -> {state} (state switch)"))
-        elif isinstance(event, RuleAdded) and event.kind in RULE_KINDS:
-            rule = parse_rule(event.kind, dict(event.params))
-            if isinstance(rule, PropCustody):
-                prop = names.get(rule.prop_entity, rule.prop_entity)
-                holder = names.get(rule.holder_entity, rule.holder_entity)
-                text = (
-                    f"{rule.span[0]}–{rule.span[1]}  PropCustody {event.rule_id}: "
-                    f"{prop} with {holder}"
-                )
-                entries.append((rule.span[0], order, text))
-            elif isinstance(rule, AxisOfAction):
-                if isinstance(rule.anchor, LineBetween):
-                    pair = (
-                        f"{names.get(rule.anchor.entity_a, rule.anchor.entity_a)}"
-                        f"-{names.get(rule.anchor.entity_b, rule.anchor.entity_b)}"
-                    )
-                    anchor = f"line {pair}"
-                else:
-                    anchor = "established by first pass"
-                entries.append(
-                    (StoryPos(rule.scene, 0), order, f"AxisOfAction {event.rule_id}: {anchor}")
-                )
-            elif isinstance(rule, LightingContinuity):
-                entries.append(
-                    (
-                        StoryPos(rule.scene, 0),
-                        order,
-                        f"LightingContinuity {event.rule_id}: {rule.tolerance_profile}",
-                    )
-                )
-            elif isinstance(rule, StyleLock):
-                pos = StoryPos(rule.scene, 0) if rule.scene is not None else StoryPos(0, 0)
-                style_name = names.get(rule.style_entity, rule.style_entity)
-                where = "project-wide" if rule.scope == "project" else f"scene {rule.scene}"
-                entries.append((pos, order, f"StyleLock {event.rule_id}: {style_name}, {where}"))
-        elif isinstance(event, RuleRetired):
-            pos = event.story_pos if event.story_pos is not None else StoryPos(0, 0)
-            suffix = "" if event.story_pos is not None else " (everywhere)"
-            entries.append((pos, order, f"rule {event.rule_id} retired{suffix}"))
-    return entries
 
 
 MODEL_ROLES = ("checkpoint", "lora", "vae", "text_encoder")
@@ -687,8 +610,7 @@ def take_accept(
 ) -> None:
     """Record explicit human acceptance of a take (calibration data, M5)."""
     with _guard(), WorldStore(project) as store:
-        verdict = _latest_verdict(store, take_id)
-        store.record_verdict_feedback(verdict.verdict_id, "accept", reason)
+        verdict = accept_take(store, take_id, reason)
     typer.echo(f"accepted take {take_id} (verdict was {verdict.classification})")
 
 
@@ -700,16 +622,51 @@ def take_override(
 ) -> None:
     """Accept a take DESPITE its verdict (the L5 override-to-accept path)."""
     with _guard(), WorldStore(project) as store:
-        verdict = _latest_verdict(store, take_id)
-        store.record_verdict_feedback(verdict.verdict_id, "accept", f"override: {reason}")
+        verdict = override_take(store, take_id, reason)
     typer.echo(f"overrode {verdict.classification} verdict on take {take_id}")
 
 
-def _latest_verdict(store: WorldStore, take_id: str) -> VerdictRecord:
-    verdicts = store.verdicts_for_take(take_id)
-    if not verdicts:
-        raise RaccordError(f"take {take_id!r} has no verdict yet; run 'raccord render' first")
-    return verdicts[-1]
+def _daemon_app(project: Path, backend: str) -> FastAPI:
+    """Wire the M9 daemon: backend factory + facade + FastAPI app.
+
+    Raises:
+        RaccordError: If the project or backend is invalid.
+    """
+    config = load_config(project)
+    with WorldStore(project) as store:
+        wiring = wire_backend(backend, store)  # validates the choice early
+        refreshed = _refresh_embeddings(store)
+        if refreshed:
+            typer.echo(f"computed embeddings for {refreshed} state(s)")
+
+    def factory(store: WorldStore, queue: JobQueue, on_progress: OnProgress) -> Orchestrator:
+        _refresh_embeddings(store)  # entities added while the daemon runs
+        return _orchestrator(store, queue, wire_backend(backend, store), config, on_progress)
+
+    facade = OrchestratorFacade(
+        project,
+        factory,
+        family=wiring.family,
+        repairers=wiring.repairers,
+        repair_policy=_repair_policy(config),
+    )
+    return create_app(project, facade, project_id=config.project_id)
+
+
+@app.command()
+def serve(
+    port: int = typer.Option(8787, help="Port to bind."),
+    host: str = typer.Option(
+        "127.0.0.1", help="Bind address. The daemon has NO auth; keep it on localhost."
+    ),
+    backend: str = typer.Option("fake", help="fake | comfyui"),
+    project: Path = _PROJECT_OPTION,
+) -> None:
+    """Serve the local dashboard daemon (docs/ui.md; no auth, localhost bind)."""
+    with _guard():
+        daemon = _daemon_app(project, backend)
+        typer.echo(f"raccord daemon on http://{host}:{port} (no auth — local use only)")
+        uvicorn.run(daemon, host=host, port=port, log_level="info")
 
 
 def _family_for(backend: str) -> str:
@@ -717,7 +674,11 @@ def _family_for(backend: str) -> str:
 
 
 def _orchestrator(
-    store: WorldStore, queue: JobQueue, wiring: BackendWiring, config: ProjectConfig
+    store: WorldStore,
+    queue: JobQueue,
+    wiring: BackendWiring,
+    config: ProjectConfig,
+    on_progress: OnProgress | None = None,
 ) -> Orchestrator:
     device: DeviceProfileConfig = config.device_profile
     budgets: BudgetsConfig = config.budgets
@@ -733,10 +694,15 @@ def _orchestrator(
         frame_extractor=wiring.frame_extractor,
         frame_scorer_factory=wiring.frame_scorer_factory,
         repairers=wiring.repairers,
-        repair_policy=RepairPolicy(
-            repair_first=config.repair.repair_first,
-            max_repair_fraction=config.repair.max_repair_fraction,
-        ),
+        repair_policy=_repair_policy(config),
+        on_progress=on_progress,
+    )
+
+
+def _repair_policy(config: ProjectConfig) -> RepairPolicy:
+    return RepairPolicy(
+        repair_first=config.repair.repair_first,
+        max_repair_fraction=config.repair.max_repair_fraction,
     )
 
 

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Raccord — world browser</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; }
+nav a { margin-right: 1rem; }
+.entity { border: 1px solid #ddd; border-radius: 0.5rem; padding: 1rem; margin-bottom: 1rem; }
+.state { margin: 0.5rem 0 0.5rem 1rem; }
+img.ref { height: 72px; border: 1px solid #ccc; margin-right: 0.4rem; }
+table { border-collapse: collapse; }
+th, td { text-align: left; padding: 0.3rem 0.8rem; border-bottom: 1px solid #eee; }
+code { background: #f4f4f4; padding: 0.1rem 0.3rem; }
+details > pre { background: #f8f8f8; padding: 0.5rem; overflow-x: auto; }
+</style>
+</head>
+<body>
+<nav><a href="/">Dashboard</a><a href="/world">World browser</a></nav>
+<h1>World browser</h1>
+
+<h2>Entities</h2>
+{% for entity in world.entities %}
+<div class="entity">
+  <strong>{{ entity.name }}</strong> <code>{{ entity.kind }}</code>
+  <details><summary>descriptor</summary><pre>{{ entity.descriptor | tojson(indent=2) }}</pre></details>
+  {% for state in entity.states %}
+  <div class="state">
+    state <code>{{ state.name }}</code> — {{ state.references | length }} reference(s)<br>
+    {% for ref in state.references %}
+      <img class="ref" src="/blobs/{{ ref.blob_ref }}" alt="{{ ref.role }}" title="{{ ref.role }} {{ ref.note }}">
+    {% endfor %}
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<p>No entities yet.</p>
+{% endfor %}
+
+<h2>Rules</h2>
+<table>
+<tr><th>Rule</th><th>Description</th><th>Status</th></tr>
+{% for rule in world.rules %}
+<tr><td><code>{{ rule.rule_id[:12] }}</code></td><td>{{ rule.description }}</td><td>{{ rule.status }}</td></tr>
+{% else %}
+<tr><td colspan="3">No rules.</td></tr>
+{% endfor %}
+</table>
+
+<h2>Continuity timeline</h2>
+<table>
+<tr><th>Story pos</th><th>Event</th></tr>
+{% for entry in world.timeline %}
+<tr><td>{{ entry.story_pos }}</td><td>{{ entry.text }}</td></tr>
+{% else %}
+<tr><td colspan="2">No timeline entries.</td></tr>
+{% endfor %}
+</table>
+</body>
+</html>

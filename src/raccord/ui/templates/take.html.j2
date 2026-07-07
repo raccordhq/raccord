@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Take room — {{ take.story_pos }}</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; }
+nav a { margin-right: 1rem; }
+video { max-width: 640px; display: block; background: #000; }
+svg.heatmap { display: block; border: 1px solid #eee; margin-top: 0.25rem; }
+svg.heatmap .failing { fill: #e05555; opacity: 0.45; }
+svg.heatmap .hm-cell.nosignal { fill: #d8d8d8; }
+svg.heatmap .hm-label { font: 11px system-ui, sans-serif; fill: #fff; paint-order: stroke; stroke: rgba(0,0,0,0.55); stroke-width: 2px; }
+.pane { display: inline-block; vertical-align: top; margin-right: 2rem; }
+img.ref { height: 96px; border: 1px solid #ccc; margin-right: 0.4rem; }
+.actions button { margin-right: 0.6rem; cursor: pointer; }
+#status { color: #666; font-size: 0.9rem; min-height: 1.2rem; }
+code { background: #f4f4f4; padding: 0.1rem 0.3rem; }
+.badge { padding: 0.1rem 0.5rem; border-radius: 0.6rem; }
+</style>
+</head>
+<body>
+<nav><a href="/">Dashboard</a><a href="/world">World browser</a></nav>
+<h1>Take room — shot {{ take.story_pos }} <code>{{ take.take_id }}</code></h1>
+<p>
+  Latest verdict:
+  <span class="badge">{{ take.latest_classification or 'unverified' }}</span>
+  {% if latest %}— {{ latest.diagnosis }}{% endif %}
+</p>
+
+<video controls preload="metadata" src="/blobs/{{ take.output_blob }}"></video>
+{{ heatmap | safe }}
+<p><small>Check-curve heatmap aligned to the take timeline; shaded rects are failing spans.</small></p>
+
+<div class="actions">
+  <button onclick="act('accept', {note: ''})">accept</button>
+  <button onclick="act('override', {reason: prompt('Why override the verdict?') || ''})">override</button>
+  <button onclick="reroll()">re-roll</button>
+  <button onclick="act('repair', null)">repair</button>
+  <span id="status"></span>
+</div>
+
+<h2>Side by side</h2>
+<div class="pane" id="canon-pane">
+  <h3>Canonical references</h3>
+  {% for block in canon %}
+  <div>
+    <strong>{{ block.label }}</strong><br>
+    {% for ref in block.references %}
+      <img class="ref" src="/blobs/{{ ref.blob_ref }}" alt="{{ ref.role }}">
+    {% endfor %}
+  </div>
+  {% else %}
+  <p>No reference packs on this shot.</p>
+  {% endfor %}
+</div>
+<div class="pane" id="passing-pane">
+  <h3>Adjacent passing takes</h3>
+  {% for sibling in passing %}
+  <div>
+    <strong>{{ sibling.story_pos }}</strong> ({{ sibling.classification }})
+    <a href="/takes/{{ sibling.take_id }}">open</a><br>
+    <video controls preload="metadata" width="320" src="/blobs/{{ sibling.output_blob }}"></video>
+  </div>
+  {% else %}
+  <p>No passing sibling takes yet.</p>
+  {% endfor %}
+</div>
+
+<script>
+const takeId = {{ take.take_id | tojson }};
+const shotId = {{ take.shot_id | tojson }};
+async function act(action, body) {
+  const status = document.getElementById('status');
+  const response = await fetch(`/api/takes/${takeId}/${action}`, {
+    method: 'POST',
+    headers: body === null ? {} : {'Content-Type': 'application/json'},
+    body: body === null ? undefined : JSON.stringify(body),
+  });
+  const payload = await response.json();
+  status.textContent = response.ok ? `${action} recorded` : `refused: ${payload.detail}`;
+}
+async function reroll() {
+  const status = document.getElementById('status');
+  const response = await fetch(`/api/shots/${shotId}/render`, {method: 'POST'});
+  const payload = await response.json();
+  status.textContent = response.ok ? 're-roll enqueued' : `refused: ${payload.detail}`;
+}
+const source = new EventSource('/api/events');
+source.onmessage = (message) => {
+  const event = JSON.parse(message.data);
+  if (event.type === 'batch_done' && document.getElementById('status').textContent) {
+    location.reload();
+  }
+};
+</script>
+</body>
+</html>

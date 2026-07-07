@@ -28,6 +28,7 @@ from raccord.core.hashing import content_hash
 from raccord.core.ids import BlobRef
 from raccord.lint.models import ContractView, Verdict, split_subject
 from raccord.lint.verdict import persist_verdict
+from raccord.orchestrate.actions import manifest_thresholds, snapshot_for_take
 from raccord.orchestrate.ladder import (
     RepairPolicy,
     chain_substitution_rank,
@@ -37,24 +38,9 @@ from raccord.orchestrate.ladder import (
 from raccord.orchestrate.ports import RenderBackend, Repairer, Verifier
 from raccord.orchestrate.queue import JobQueue, JobRecord
 from raccord.world.store import TakeRecord, WorldStore
-from raccord.world.view import WorldSnapshot, WorldVersion
+from raccord.world.view import WorldSnapshot
 
 _PASSING = frozenset({"pass", "pass_with_warnings"})
-
-
-def _manifest_thresholds(take: TakeRecord) -> dict[str, float] | None:
-    """The thresholds snapshot stamped at render time, if the take has one.
-
-    Pre-M5 takes carry none; verify then falls back to family defaults.
-    """
-    raw = take.manifest.get("thresholds")
-    if not isinstance(raw, dict):
-        return None
-    return {
-        key: float(value)
-        for key, value in raw.items()
-        if isinstance(key, str) and isinstance(value, int | float)
-    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +90,7 @@ class Orchestrator:
         repairers: Sequence[Repairer] = (),
         repair_policy: RepairPolicy | None = None,
         console: Console | None = None,
+        on_progress: Callable[[str, dict[str, JsonValue]], None] | None = None,
     ) -> None:
         """Wire the scheduler to its store, queue, backend and verifier.
 
@@ -125,6 +112,9 @@ class Orchestrator:
             repair_policy: Step 4 knobs; defaults to color-first at a 20%
                 span gate.
             console: Progress sink (tests pass a recording console).
+            on_progress: Structured progress hook (M9): called with
+                ``(event_kind, payload)`` as jobs complete — the daemon's
+                SSE stream taps in here. ``None`` disables emission.
 
         Raises:
             RaccordError: If two repairers claim the same fault kind.
@@ -146,6 +136,11 @@ class Orchestrator:
             self._repairers[repairer.kind] = repairer
         self._repair_policy = repair_policy if repair_policy is not None else RepairPolicy()
         self._console = console if console is not None else Console()
+        self._on_progress = on_progress
+
+    def _emit(self, kind: str, payload: dict[str, JsonValue]) -> None:
+        if self._on_progress is not None:
+            self._on_progress(kind, payload)
 
     # -- planning ---------------------------------------------------------------
 
@@ -211,6 +206,17 @@ class Orchestrator:
                 self._run_guarded(self._run_repair, job, report)
                 progressed += 1
             if self._queue.pending() == 0:
+                self._emit(
+                    "batch_done",
+                    {
+                        "generated": report.generated,
+                        "verified": report.verified,
+                        "repaired": report.repaired,
+                        "ladder_retries": report.ladder_retries,
+                        "needs_human": list(report.needs_human),
+                        "failed_jobs": list(report.failed_jobs),
+                    },
+                )
                 return report
             if progressed == 0:
                 raise RaccordError(
@@ -238,6 +244,15 @@ class Orchestrator:
             self._queue.mark_failed(job.job_id, str(exc))
             report.failed_jobs.append(job.job_id)
             self._console.print(f"[{job.kind}] job {job.job_id} failed: {exc}", markup=False)
+            self._emit(
+                "job_failed",
+                {
+                    "job_id": job.job_id,
+                    "kind": job.kind,
+                    "shot_id": job.shot_id,
+                    "reason": str(exc),
+                },
+            )
         except Exception as exc:
             self._queue.mark_failed(job.job_id, f"crashed: {exc}")
             raise
@@ -304,6 +319,16 @@ class Orchestrator:
             f"→ take {take_id} ({result.gpu_seconds:.0f}s gpu)",
             markup=False,
         )
+        self._emit(
+            "generate",
+            {
+                "shot_id": job.shot_id,
+                "story_pos": str(shot.story_pos),
+                "attempt": job.attempt,
+                "take_id": take_id,
+                "gpu_seconds": result.gpu_seconds,
+            },
+        )
 
     def _chain_inputs(self, parent_shot: str | None) -> tuple[TakeRecord | None, bytes | None]:
         if parent_shot is None:
@@ -337,7 +362,7 @@ class Orchestrator:
             shot,
             snapshot,
             load_family_defaults(self._family),
-            thresholds=_manifest_thresholds(take),
+            thresholds=manifest_thresholds(take),
         )
         verdict = self._verifier.verify(self._store.blobs.get(take.output_blob), contract)
         persist_verdict(self._store, take.take_id, verdict)
@@ -346,6 +371,16 @@ class Orchestrator:
             f"[verify]   {shot.story_pos} attempt {job.attempt} → {verdict.classification}",
             markup=False,
         )
+        self._emit(
+            "verify",
+            {
+                "shot_id": job.shot_id,
+                "story_pos": str(shot.story_pos),
+                "attempt": job.attempt,
+                "take_id": take.take_id,
+                "classification": verdict.classification,
+            },
+        )
         if verdict.classification == "repairable":
             self._escalate(job, take.take_id, verdict, snapshot, contract, report)
         else:
@@ -353,14 +388,7 @@ class Orchestrator:
 
     def _snapshot_for_take(self, take: TakeRecord) -> WorldSnapshot:
         """Resolve the world exactly as the take saw it (two clocks, I4)."""
-        shot = self._store.shot(take.shot_id)
-        stored = take.manifest["world_version"]
-        assert isinstance(stored, dict)
-        version = WorldVersion(
-            event_count=int(stored["event_count"]),  # type: ignore[arg-type]
-            log_hash=str(stored["log_hash"]),
-        )
-        return self._store.world().at(shot.story_pos, version)
+        return snapshot_for_take(self._store, take)
 
     def _escalate(
         self,
@@ -403,6 +431,15 @@ class Orchestrator:
                 f"[budget]   {shot.story_pos} needs_human after {job.attempt} attempt(s)",
                 markup=False,
             )
+            self._emit(
+                "needs_human",
+                {
+                    "shot_id": job.shot_id,
+                    "story_pos": str(shot.story_pos),
+                    "attempts": job.attempt,
+                    "gpu_minutes": gpu_minutes,
+                },
+            )
             return
         # step 4 pre-empts the re-roll for repair_first fault kinds (M7):
         # a color match is cheaper than another render attempt
@@ -429,6 +466,15 @@ class Orchestrator:
         step = "hardened " + hardening.attribute if hardening is not None else "re-seed"
         self._console.print(
             f"[ladder]   {shot.story_pos} attempt {next_attempt} queued ({step})", markup=False
+        )
+        self._emit(
+            "ladder",
+            {
+                "shot_id": job.shot_id,
+                "story_pos": str(shot.story_pos),
+                "step": step,
+                "attempt": next_attempt,
+            },
         )
 
     def _substitute_chain_frame(self, job: JobRecord, take_id: str, report: BatchReport) -> bool:
@@ -477,6 +523,15 @@ class Orchestrator:
         self._console.print(
             f"[ladder]   {shot.story_pos} chain-frame substitution queued (rank {next_rank})",
             markup=False,
+        )
+        self._emit(
+            "ladder",
+            {
+                "shot_id": job.shot_id,
+                "story_pos": str(shot.story_pos),
+                "step": f"chain-frame substitution (rank {next_rank})",
+                "attempt": job.attempt,
+            },
         )
         return True
 
@@ -530,6 +585,15 @@ class Orchestrator:
             f"[ladder]   {shot.story_pos} {plan.kind} repair queued (attempt {job.attempt})",
             markup=False,
         )
+        self._emit(
+            "ladder",
+            {
+                "shot_id": job.shot_id,
+                "story_pos": str(shot.story_pos),
+                "step": f"{plan.kind} repair",
+                "attempt": job.attempt,
+            },
+        )
         return True
 
     def _run_repair(self, job: JobRecord, report: BatchReport) -> None:
@@ -577,6 +641,17 @@ class Orchestrator:
             f"[repair]   {shot.story_pos} attempt {job.attempt} {raw_kind} "
             f"→ take {repaired_id} (from {take.take_id}, {draft.gpu_seconds:.0f}s gpu)",
             markup=False,
+        )
+        self._emit(
+            "repair",
+            {
+                "shot_id": job.shot_id,
+                "story_pos": str(shot.story_pos),
+                "attempt": job.attempt,
+                "kind": raw_kind,
+                "take_id": repaired_id,
+                "repaired_from": take.take_id,
+            },
         )
 
     def _canon_refs(

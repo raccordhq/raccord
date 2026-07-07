@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Raccord — dashboard</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; }
+nav a { margin-right: 1rem; }
+table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
+th, td { text-align: left; padding: 0.4rem 0.8rem; border-bottom: 1px solid #ddd; }
+.badge { padding: 0.1rem 0.5rem; border-radius: 0.6rem; font-size: 0.85rem; }
+.fail { background: #fbd2d2; }
+.needs_human { background: #f2b8b8; font-weight: 600; }
+.repairable { background: #ffe3b3; }
+.pass_with_warnings { background: #fff8c4; }
+.pass { background: #d3f2d3; }
+.unrendered { background: #e8e8e8; }
+svg.spark { border: 1px solid #eee; vertical-align: middle; }
+svg.spark .curve { fill: none; stroke: #2266cc; stroke-width: 1.5; }
+.trend { display: inline-block; margin-right: 1.5rem; }
+button { cursor: pointer; }
+#status { color: #666; font-size: 0.9rem; min-height: 1.2rem; }
+</style>
+</head>
+<body>
+<nav><a href="/">Dashboard</a><a href="/world">World browser</a></nav>
+<h1>Continuity dashboard <code>{{ project_id }}</code></h1>
+<p id="status"></p>
+
+<h2>Drift trend per character (story order)</h2>
+{% for trend in trends %}
+<div class="trend">
+  <strong>{{ trend.name }}</strong> ({{ trend.points }} shots)<br>
+  {{ trend.sparkline | safe }}
+</div>
+{% else %}
+<p>No character trends yet.</p>
+{% endfor %}
+
+<h2>Shots, worst-first</h2>
+<table>
+<tr><th>Story pos</th><th>Verdict</th><th>Attempts</th><th>GPU min</th>
+    <th>Diagnosis</th><th>Contract</th><th>Latest take</th><th></th></tr>
+{% for row in rows %}
+<tr id="shot-{{ row.shot_id }}">
+  <td>{{ row.story_pos }}</td>
+  <td><span class="badge {{ 'needs_human' if row.needs_human else row.classification }}">
+    {{ 'fail (needs human)' if row.needs_human else row.classification }}</span></td>
+  <td>{{ row.attempts }}</td>
+  <td>{{ '%.1f' | format(row.gpu_minutes) }}</td>
+  <td>{{ row.diagnosis }}</td>
+  <td><a href="/shots/{{ row.shot_id }}/contract">contract</a></td>
+  <td>{% if row.take_ids %}<a href="/takes/{{ row.take_ids[-1] }}">take room</a>{% endif %}</td>
+  <td><button onclick="render('{{ row.shot_id }}')">render</button></td>
+</tr>
+{% endfor %}
+</table>
+
+<script>
+async function render(shotId) {
+  const status = document.getElementById('status');
+  const response = await fetch(`/api/shots/${shotId}/render`, {method: 'POST'});
+  const body = await response.json();
+  status.textContent = response.ok
+    ? `render enqueued for ${shotId}` : `refused: ${body.detail}`;
+}
+const source = new EventSource('/api/events');
+source.onmessage = (message) => {
+  const event = JSON.parse(message.data);
+  if (event.type === 'batch_done') { location.reload(); }
+  else { document.getElementById('status').textContent = `${event.type}: ${message.data}`; }
+};
+</script>
+</body>
+</html>

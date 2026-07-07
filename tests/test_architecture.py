@@ -19,6 +19,7 @@ ALLOWED_LAYER_IMPORTS = {
     "repair": {"lint", "world", "core"},
     "report": {"lint", "world", "core"},
     "export": {"world", "core"},
+    "ui": {"report", "orchestrate", "compile", "lint", "world", "core"},
     "cli": {
         "core",
         "world",
@@ -29,8 +30,13 @@ ALLOWED_LAYER_IMPORTS = {
         "repair",
         "report",
         "export",
+        "ui",
     },
 }
+
+# M9 acceptance 6: within the ui layer, orchestrate is reachable ONLY
+# through the narrow facade — every other ui module stays read-only.
+UI_ORCHESTRATE_FACADE = "facade"
 
 # I5: heavy ML libraries may only be imported by implementation modules
 # behind ports, which live under adapters/, lint/, or repair/ (M7). Within
@@ -110,3 +116,20 @@ def test_no_heavy_ml_imports_outside_impl_modules() -> None:
 def test_layer_map_covers_all_packages() -> None:
     packages = {p.name for p in SRC.iterdir() if p.is_dir() and (p / "__init__.py").exists()}
     assert packages == set(ALLOWED_LAYER_IMPORTS)
+
+
+def test_ui_imports_orchestrate_only_through_the_facade() -> None:
+    violations = []
+    for path in sorted((SRC / "ui").rglob("*.py")):
+        if path.stem == UI_ORCHESTRATE_FACADE:
+            continue
+        touches_orchestrate = {
+            module
+            for module in _imported_modules(path)
+            if module.split(".")[:2] == ["raccord", "orchestrate"]
+        }
+        if touches_orchestrate:
+            violations.append(f"{path.relative_to(SRC)}: {sorted(touches_orchestrate)}")
+    assert not violations, "ui must reach orchestrate only through ui/facade.py:\n" + "\n".join(
+        violations
+    )

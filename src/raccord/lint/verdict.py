@@ -39,7 +39,7 @@ from raccord.lint.models import (
     Verdict,
     subject_label,
 )
-from raccord.world.store import VerdictClassification, WorldStore
+from raccord.world.store import VerdictClassification, VerdictRecord, WorldStore
 
 DEFAULT_MAX_REPAIRABLE_FRACTION = 0.25
 
@@ -269,6 +269,66 @@ def persist_verdict(store: WorldStore, take_id: str, verdict: Verdict) -> str:
     if verdict.classification == "pass":
         _freeze_established_axis(store, take_id, verdict)
     return verdict_id
+
+
+def verdict_from_record(record: VerdictRecord) -> Verdict:
+    """Rebuild a lint :class:`Verdict` from its stored form (M9).
+
+    The inverse of :func:`persist_verdict` for everything downstream repair
+    planning needs — check ids, subjects, score curves (``null`` → ``NaN``),
+    failing spans, diagnoses. Evidence blob refs, summaries, observations
+    and judge provenance stay behind: they feed reports, not the ladder.
+    """
+    per_check: list[CheckResult] = []
+    raw_checks = record.scores.get("checks")
+    if isinstance(raw_checks, list):
+        for item in raw_checks:
+            if not isinstance(item, dict):
+                continue
+            check_id = item.get("check_id")
+            subject_id = item.get("subject_id")
+            if not isinstance(check_id, str) or not isinstance(subject_id, str):
+                continue
+            raw_curve = item.get("curve")
+            curve = [
+                float(value) if isinstance(value, int | float) else math.nan
+                for value in (raw_curve if isinstance(raw_curve, list) else [])
+            ]
+            spans: list[tuple[int, int]] = []
+            raw_spans = item.get("failing_spans")
+            if isinstance(raw_spans, list):
+                for span in raw_spans:
+                    if (
+                        isinstance(span, list)
+                        and len(span) == 2
+                        and isinstance(span[0], int)
+                        and isinstance(span[1], int)
+                    ):
+                        spans.append((span[0], span[1]))
+            score = item.get("score")
+            diagnosis = item.get("diagnosis")
+            per_check.append(
+                CheckResult(
+                    check_id=check_id,
+                    subject_id=subject_id,
+                    per_frame=np.asarray(curve, dtype=np.float32),
+                    score=float(score) if isinstance(score, int | float) else math.nan,
+                    failing_spans=tuple(spans),
+                    diagnosis=diagnosis if isinstance(diagnosis, str) else "",
+                )
+            )
+    raw_unchecked = record.scores.get("unchecked")
+    unchecked = (
+        tuple(item for item in raw_unchecked if isinstance(item, str))
+        if isinstance(raw_unchecked, list)
+        else ()
+    )
+    return Verdict(
+        classification=record.classification,
+        per_check=tuple(per_check),
+        unchecked=unchecked,
+        diagnosis=record.diagnosis,
+    )
 
 
 def _freeze_established_axis(store: WorldStore, take_id: str, verdict: Verdict) -> None:

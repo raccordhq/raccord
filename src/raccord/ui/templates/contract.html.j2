@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Contract — shot {{ contract.story_pos }}</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; }
+nav a { margin-right: 1rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 0.35rem 0.8rem; border-bottom: 1px solid #eee; }
+code { background: #f4f4f4; padding: 0.1rem 0.3rem; }
+pre { background: #f8f8f8; padding: 0.75rem; overflow-x: auto; }
+.rule { color: #2266cc; }
+</style>
+</head>
+<body>
+<nav><a href="/">Dashboard</a><a href="/world">World browser</a></nav>
+<h1>Contract preview — shot {{ contract.story_pos }} <code>{{ contract.shot_id }}</code></h1>
+<p>What the next take of this shot will be judged against, BEFORE rendering.</p>
+
+<pre>{{ contract.text }}</pre>
+
+<h2>Obligations with provenance</h2>
+<table>
+<tr><th>Check</th><th>Subject</th><th>Threshold</th><th>Source</th></tr>
+{% for ob in contract.obligations %}
+<tr>
+  <td><code>{{ ob.check_id }}</code>{% if ob.semantic %} (judge){% endif %}</td>
+  <td>{{ ob.subject_kind }} <code>{{ ob.subject_id }}</code></td>
+  <td>{{ '%.2f' | format(ob.threshold) }}</td>
+  <td>{% if ob.provenance %}<span class="rule">{{ ob.source }}</span>{% else %}{{ ob.source }}{% endif %}</td>
+</tr>
+{% endfor %}
+</table>
+</body>
+</html>
