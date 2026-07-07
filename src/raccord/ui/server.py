@@ -2,9 +2,10 @@
 
 Single process, read-mostly: the ONLY mutations are take accept/override
 (the M5 calibration path, shared with the CLI), render enqueue, and repair
-enqueue — all three delegated to :mod:`raccord.report.feedback` and the
-:class:`~raccord.ui.facade.OrchestratorFacade`. No auth: the daemon binds
-to localhost by default and trusts its user (documented in docs/ui.md).
+enqueue — all four :mod:`raccord.api` calls (M10), the latter two through
+the :class:`~raccord.ui.facade.OrchestratorFacade` worker. No auth: the
+daemon binds to localhost by default and trusts its user (documented in
+docs/ui.md).
 """
 
 import json
@@ -17,9 +18,9 @@ from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, JsonValue
 
+from raccord import api
 from raccord.core.errors import NotFoundError, RaccordError
 from raccord.core.ids import BlobRef
-from raccord.report.feedback import accept_take, override_take
 from raccord.ui import data, pages
 from raccord.ui.facade import OrchestratorFacade
 from raccord.world.store import WorldStore
@@ -148,8 +149,7 @@ def create_app(project_root: Path, facade: OrchestratorFacade, *, project_id: st
 
     @app.get("/api/contracts/{shot_id}")
     def contract(shot_id: str) -> dict[str, JsonValue]:
-        with WorldStore(root) as store:
-            return data.contract_json(store, shot_id, facade.family)
+        return data.contract_json(api.shot_contract(facade.project, shot_id))
 
     @app.get("/blobs/{sha256}")
     def blob(sha256: str, request: Request) -> Response:
@@ -228,15 +228,13 @@ def create_app(project_root: Path, facade: OrchestratorFacade, *, project_id: st
 
     @app.get("/shots/{shot_id}/contract", response_class=HTMLResponse)
     def contract_page(shot_id: str) -> str:
-        with WorldStore(root) as store:
-            return pages.contract_preview(store, shot_id, facade.family)
+        return pages.contract_preview(api.shot_contract(facade.project, shot_id))
 
     # -- actions (the ONLY mutations) ------------------------------------------
 
     @app.post("/api/takes/{take_id}/accept")
     def accept(take_id: str, body: AcceptBody) -> dict[str, JsonValue]:
-        with WorldStore(root) as store:
-            verdict = accept_take(store, take_id, body.note)
+        verdict = api.accept_take(facade.project, take_id, body.note)
         return {
             "take_id": take_id,
             "action": "accept",
@@ -246,8 +244,7 @@ def create_app(project_root: Path, facade: OrchestratorFacade, *, project_id: st
 
     @app.post("/api/takes/{take_id}/override")
     def override(take_id: str, body: OverrideBody) -> dict[str, JsonValue]:
-        with WorldStore(root) as store:
-            verdict = override_take(store, take_id, body.reason)
+        verdict = api.override_take(facade.project, take_id, body.reason)
         return {
             "take_id": take_id,
             "action": "override",

@@ -7,8 +7,11 @@ import ast
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "raccord"
+NODE_PACK = Path(__file__).resolve().parent.parent / "comfyui_raccord"
 
-# CLAUDE.md layer map: strict downward imports only.
+# CLAUDE.md layer map: strict downward imports only. "api" is the single
+# public facade module (M10): the only unit besides cli that may see the
+# adapters/orchestrate/repair machinery together.
 ALLOWED_LAYER_IMPORTS = {
     "core": set(),
     "world": {"core"},
@@ -19,24 +22,18 @@ ALLOWED_LAYER_IMPORTS = {
     "repair": {"lint", "world", "core"},
     "report": {"lint", "world", "core"},
     "export": {"world", "core"},
-    "ui": {"report", "orchestrate", "compile", "lint", "world", "core"},
-    "cli": {
-        "core",
-        "world",
-        "compile",
-        "adapters",
-        "orchestrate",
-        "lint",
-        "repair",
-        "report",
-        "export",
-        "ui",
-    },
+    "api": {"adapters", "orchestrate", "repair", "report", "compile", "lint", "world", "core"},
+    "ui": {"api", "report", "world", "core"},
+    "cli": {"api", "export", "report", "ui", "world", "core"},
 }
 
-# M9 acceptance 6: within the ui layer, orchestrate is reachable ONLY
-# through the narrow facade — every other ui module stays read-only.
-UI_ORCHESTRATE_FACADE = "facade"
+# Single-module layers: top-level .py files that are layers of their own.
+MODULE_LAYERS = {"api"}
+
+# M10 acceptance 1: the cli and ui trees route ALL engine work through
+# raccord.api — no direct imports of these layers anywhere in either tree
+# (stronger than M9, which allowed orchestrate through ui/facade.py).
+FACADE_ONLY_LAYERS = {"compile", "lint", "orchestrate", "adapters", "repair"}
 
 # I5: heavy ML libraries may only be imported by implementation modules
 # behind ports, which live under adapters/, lint/, or repair/ (M7). Within
@@ -63,7 +60,9 @@ def _module_files() -> list[Path]:
 
 def _layer_of(path: Path) -> str | None:
     parts = path.relative_to(SRC).parts
-    return parts[0] if len(parts) > 1 else None  # top-level raccord/__init__.py has no layer
+    if len(parts) == 1:  # top-level module: a layer of its own (api) or none (__init__)
+        return path.stem if path.stem in MODULE_LAYERS else None
+    return parts[0]
 
 
 def _imported_modules(path: Path) -> set[str]:
@@ -115,21 +114,50 @@ def test_no_heavy_ml_imports_outside_impl_modules() -> None:
 
 def test_layer_map_covers_all_packages() -> None:
     packages = {p.name for p in SRC.iterdir() if p.is_dir() and (p / "__init__.py").exists()}
-    assert packages == set(ALLOWED_LAYER_IMPORTS)
+    modules = {p.stem for p in SRC.glob("*.py") if p.stem != "__init__"}
+    assert packages | modules == set(ALLOWED_LAYER_IMPORTS)
+    assert modules == MODULE_LAYERS
 
 
-def test_ui_imports_orchestrate_only_through_the_facade() -> None:
+def test_cli_and_ui_reach_the_engine_only_through_the_facade() -> None:
+    """M10 acceptance 1: no direct compile/lint/orchestrate/... imports.
+
+    The grep-test made durable: every module under cli/ and ui/ must route
+    engine work through raccord.api. The layer map above already implies
+    this; the explicit test keeps the acceptance criterion self-describing
+    and survives future loosening of the map.
+    """
     violations = []
-    for path in sorted((SRC / "ui").rglob("*.py")):
-        if path.stem == UI_ORCHESTRATE_FACADE:
-            continue
-        touches_orchestrate = {
-            module
-            for module in _imported_modules(path)
-            if module.split(".")[:2] == ["raccord", "orchestrate"]
-        }
-        if touches_orchestrate:
-            violations.append(f"{path.relative_to(SRC)}: {sorted(touches_orchestrate)}")
-    assert not violations, "ui must reach orchestrate only through ui/facade.py:\n" + "\n".join(
+    for tree in (SRC / "cli", SRC / "ui"):
+        for path in sorted(tree.rglob("*.py")):
+            touched = {
+                module
+                for module in _imported_modules(path)
+                if module.split(".")[0] == "raccord"
+                and len(module.split(".")) > 1
+                and module.split(".")[1] in FACADE_ONLY_LAYERS
+            }
+            if touched:
+                violations.append(f"{path.relative_to(SRC)}: {sorted(touched)}")
+    assert not violations, "cli/ui must reach the engine only through raccord.api:\n" + "\n".join(
         violations
     )
+
+
+def test_node_pack_imports_only_the_facade() -> None:
+    """M10: comfyui_raccord is a thin wrapper — raccord.api and nothing else.
+
+    Zero logic duplication enforced structurally: if a node needed another
+    raccord layer, that need belongs in the facade.
+    """
+    files = sorted(NODE_PACK.rglob("*.py"))
+    assert files, f"no node pack sources under {NODE_PACK}"
+    violations = []
+    for path in files:
+        for module in _imported_modules(path):
+            parts = module.split(".")
+            if parts[0] != "raccord":
+                continue
+            if len(parts) > 1 and parts[1] != "api":
+                violations.append(f"{path.name}: imports {module}")
+    assert not violations, "comfyui_raccord may import only raccord.api:\n" + "\n".join(violations)

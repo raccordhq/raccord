@@ -17,33 +17,16 @@ import uvicorn
 from fastapi import FastAPI
 from pydantic import TypeAdapter, ValidationError
 
-from raccord.cli.backends import BackendWiring, wire_backend
-from raccord.cli.config import (
-    BudgetsConfig,
-    DeviceProfileConfig,
-    ProjectConfig,
-    config_path,
-    load_config,
-    write_config,
-)
-from raccord.compile.bundle import bundle_hash, compile_bundle
-from raccord.compile.calibration import project_thresholds
-from raccord.compile.contract import build_contract
-from raccord.compile.defaults import load_family_defaults
-from raccord.compile.models import ConditioningBundle, Hardening
+from raccord import api
+from raccord.core.config import ProjectConfig, config_path, write_config
 from raccord.core.errors import RaccordError
 from raccord.core.hashing import sha256_file
 from raccord.core.ids import new_ulid
 from raccord.core.storypos import StoryPos
 from raccord.export import DEFAULT_RATE, export_takes
-from raccord.lint.synthetic import synthetic_embedders
-from raccord.orchestrate.ladder import RepairPolicy
-from raccord.orchestrate.queue import JobQueue
-from raccord.orchestrate.scheduler import Budgets, DeviceProfile, Orchestrator
 from raccord.report.build import build_report
-from raccord.report.feedback import accept_take, override_take
 from raccord.report.worldtext import describe_rule, entity_names, timeline_entries
-from raccord.ui.facade import OnProgress, OrchestratorFacade
+from raccord.ui.facade import OrchestratorFacade
 from raccord.ui.server import create_app
 from raccord.world.descriptors import Descriptor
 from raccord.world.events import ReferenceRole
@@ -57,8 +40,7 @@ from raccord.world.rules import (
     StyleLock,
 )
 from raccord.world.shots import Framing
-from raccord.world.store import TakeRecord, WorldStore
-from raccord.world.view import WorldVersion
+from raccord.world.store import WorldStore
 
 app = typer.Typer(no_args_is_help=True, help="Raccord: local-first continuity engine.")
 entity_app = typer.Typer(no_args_is_help=True, help="Manage entities.")
@@ -195,19 +177,16 @@ def plan(
     project: Path = _PROJECT_OPTION,
 ) -> None:
     """Print the continuity contracts of matching shots (before rendering)."""
-    with _guard(), WorldStore(project) as store:
-        config = load_config(project)
-        defaults = load_family_defaults(_family_for(config.default_backend))
-        thresholds = project_thresholds(defaults.thresholds, store)
-        shots = [s for s in store.list_shots() if fnmatch(str(s.story_pos), pattern)]
+    with _guard():
+        proj = api.open_project(project)
+        thresholds = api.calibrated_thresholds(proj)
+        with WorldStore(project) as store:
+            shots = [s for s in store.list_shots() if fnmatch(str(s.story_pos), pattern)]
         if not shots:
             typer.echo(f"no shots match {pattern!r}")
             return
-        world = store.world()
         for shot in shots:
-            contract = build_contract(
-                shot, world.at(shot.story_pos), defaults, thresholds=thresholds
-            )
+            contract = api.shot_contract(proj, shot.shot_id)
             typer.echo(contract.render_text())
             if explain:
                 typer.echo("  provenance:")
@@ -517,28 +496,24 @@ def render(
     project: Path = _PROJECT_OPTION,
 ) -> None:
     """Render matching shots and verify every take (batch, ladder, budgets)."""
-    with _guard(), WorldStore(project) as store, JobQueue(project) as queue:
-        config = load_config(project)
-        wiring = wire_backend(backend, store)
-        refreshed = _refresh_embeddings(store)
-        if refreshed:
-            typer.echo(f"computed embeddings for {refreshed} state(s)")
-        shots = [s for s in store.list_shots() if fnmatch(str(s.story_pos), pattern)]
-        if not shots:
+    with _guard():
+        proj = api.open_project(project, backend=backend)
+        planned = api.enqueue_render(proj, pattern)
+        if not planned:
             typer.echo(f"no shots match {pattern!r}")
             return
-        orchestrator = _orchestrator(store, queue, wiring, config)
-        orchestrator.plan_shots([s.shot_id for s in shots])
-        batch = orchestrator.run_batch()
+        batch = api.run_pending(proj)
         typer.echo(
             f"rendered {batch.generated}, verified {batch.verified}, "
             f"ladder retries {batch.ladder_retries}, needs_human {len(batch.needs_human)}"
         )
-        for shot in shots:
-            takes = store.takes_for_shot(shot.shot_id)
-            verdicts = store.verdicts_for_take(takes[-1].take_id) if takes else ()
-            classification = verdicts[-1].classification if verdicts else "unrendered"
-            typer.echo(f"  {shot.story_pos}: {classification}")
+        with WorldStore(project) as store:
+            for shot_id in planned:
+                shot = store.shot(shot_id)
+                takes = store.takes_for_shot(shot_id)
+                verdicts = store.verdicts_for_take(takes[-1].take_id) if takes else ()
+                classification = verdicts[-1].classification if verdicts else "unrendered"
+                typer.echo(f"  {shot.story_pos}: {classification}")
 
 
 @app.command()
@@ -582,24 +557,11 @@ def rerender(
     project: Path = _PROJECT_OPTION,
 ) -> None:
     """Reproduce a take from its manifest; asserts bundle-hash equality (I2)."""
-    with _guard(), WorldStore(project) as store:
-        config = load_config(project)
-        wiring = wire_backend(backend, store)
-        take = store.take(take_id)
-        shot = store.shot(take.shot_id)
-        bundle = _recompile(store, take, wiring, config)
-        recomputed = bundle_hash(bundle)
-        if recomputed != take.manifest.get("bundle_hash"):
-            raise RaccordError(
-                f"recompiled bundle hash {recomputed} does not match the manifest's "
-                f"{take.manifest.get('bundle_hash')}; refusing to submit (I2)"
-            )
-        result = wiring.backend.render(bundle)
-        manifest = dict(take.manifest)
-        manifest["rerender_of"] = take_id
-        new_take = store.record_take(shot.shot_id, manifest, result.video_bytes)
-    typer.echo(f"bundle hash verified ({recomputed})")
-    typer.echo(new_take)
+    with _guard():
+        proj = api.open_project(project, backend=backend)
+        result = api.rerender_take(proj, take_id)
+    typer.echo(f"bundle hash verified ({result.bundle_hash})")
+    typer.echo(result.take_id)
 
 
 @take_app.command("accept")
@@ -609,8 +571,8 @@ def take_accept(
     project: Path = _PROJECT_OPTION,
 ) -> None:
     """Record explicit human acceptance of a take (calibration data, M5)."""
-    with _guard(), WorldStore(project) as store:
-        verdict = accept_take(store, take_id, reason)
+    with _guard():
+        verdict = api.accept_take(api.open_project(project), take_id, reason)
     typer.echo(f"accepted take {take_id} (verdict was {verdict.classification})")
 
 
@@ -621,36 +583,21 @@ def take_override(
     project: Path = _PROJECT_OPTION,
 ) -> None:
     """Accept a take DESPITE its verdict (the L5 override-to-accept path)."""
-    with _guard(), WorldStore(project) as store:
-        verdict = override_take(store, take_id, reason)
+    with _guard():
+        verdict = api.override_take(api.open_project(project), take_id, reason)
     typer.echo(f"overrode {verdict.classification} verdict on take {take_id}")
 
 
 def _daemon_app(project: Path, backend: str) -> FastAPI:
-    """Wire the M9 daemon: backend factory + facade + FastAPI app.
+    """Wire the M9 daemon: opened project + facade worker + FastAPI app.
 
     Raises:
-        RaccordError: If the project or backend is invalid.
+        RaccordError: If the project or backend is invalid (validated at
+        open time, before the daemon binds).
     """
-    config = load_config(project)
-    with WorldStore(project) as store:
-        wiring = wire_backend(backend, store)  # validates the choice early
-        refreshed = _refresh_embeddings(store)
-        if refreshed:
-            typer.echo(f"computed embeddings for {refreshed} state(s)")
-
-    def factory(store: WorldStore, queue: JobQueue, on_progress: OnProgress) -> Orchestrator:
-        _refresh_embeddings(store)  # entities added while the daemon runs
-        return _orchestrator(store, queue, wire_backend(backend, store), config, on_progress)
-
-    facade = OrchestratorFacade(
-        project,
-        factory,
-        family=wiring.family,
-        repairers=wiring.repairers,
-        repair_policy=_repair_policy(config),
-    )
-    return create_app(project, facade, project_id=config.project_id)
+    proj = api.open_project(project, backend=backend)
+    facade = OrchestratorFacade(proj)
+    return create_app(proj.root, facade, project_id=proj.config.project_id)
 
 
 @app.command()
@@ -667,110 +614,6 @@ def serve(
         daemon = _daemon_app(project, backend)
         typer.echo(f"raccord daemon on http://{host}:{port} (no auth — local use only)")
         uvicorn.run(daemon, host=host, port=port, log_level="info")
-
-
-def _family_for(backend: str) -> str:
-    return "fake" if backend == "fake" else backend
-
-
-def _orchestrator(
-    store: WorldStore,
-    queue: JobQueue,
-    wiring: BackendWiring,
-    config: ProjectConfig,
-    on_progress: OnProgress | None = None,
-) -> Orchestrator:
-    device: DeviceProfileConfig = config.device_profile
-    budgets: BudgetsConfig = config.budgets
-    return Orchestrator(
-        store,
-        queue,
-        wiring.backend,
-        wiring.verifier,
-        project_id=config.project_id,
-        family=wiring.family,
-        device=DeviceProfile(vram_gb=device.vram_gb, phase_batch_size=device.phase_batch_size),
-        budgets=Budgets(max_attempts=budgets.max_attempts, max_gpu_minutes=budgets.max_gpu_minutes),
-        frame_extractor=wiring.frame_extractor,
-        frame_scorer_factory=wiring.frame_scorer_factory,
-        repairers=wiring.repairers,
-        repair_policy=_repair_policy(config),
-        on_progress=on_progress,
-    )
-
-
-def _repair_policy(config: ProjectConfig) -> RepairPolicy:
-    return RepairPolicy(
-        repair_first=config.repair.repair_first,
-        max_repair_fraction=config.repair.max_repair_fraction,
-    )
-
-
-def _refresh_embeddings(store: WorldStore) -> int:
-    """Compute missing/stale embeddings with the synthetic stack (fake path)."""
-    snapshot = store.world().at("0.0")
-    refreshed = 0
-    for entity in snapshot.entities:
-        for state in entity.states:
-            if not state.references:
-                continue
-            rows = store.embeddings_for_state(state.state_id)
-            if len(rows) < 3 or any(row.stale for row in rows.values()):
-                store.compute_embeddings(state.state_id, synthetic_embedders())
-                refreshed += 1
-    return refreshed
-
-
-def _recompile(
-    store: WorldStore, take: TakeRecord, wiring: BackendWiring, config: ProjectConfig
-) -> ConditioningBundle:
-    manifest = take.manifest
-    shot = store.shot(take.shot_id)
-    stored_version = manifest.get("world_version")
-    if not isinstance(stored_version, dict):
-        raise RaccordError(f"take {take.take_id!r} has no world_version in its manifest")
-    event_count = stored_version.get("event_count")
-    log_hash = stored_version.get("log_hash")
-    if not isinstance(event_count, int) or not isinstance(log_hash, str):
-        raise RaccordError("malformed world_version in manifest")
-    snapshot = store.world().at(shot.story_pos, WorldVersion(event_count, log_hash))
-    family = manifest.get("family")
-    if not isinstance(family, str):
-        family = wiring.family
-    attempt = manifest.get("attempt")
-    if not isinstance(attempt, int):
-        raise RaccordError(f"take {take.take_id!r} has no attempt in its manifest")
-    raw_hardening = manifest.get("hardening")
-    hardening = Hardening.model_validate(raw_hardening) if raw_hardening is not None else None
-    raw_rank = manifest.get("chain_rank", 0)
-    chain_rank = raw_rank if isinstance(raw_rank, int) else 0
-    parent_take = None
-    parent_video = None
-    chain_source = manifest.get("chain_source_take")
-    if isinstance(chain_source, str):
-        parent_take = store.take(chain_source)
-        parent_video = store.blobs.get(parent_take.output_blob)
-    project_id = manifest.get("project_id")
-    if not isinstance(project_id, str):
-        project_id = config.project_id
-    return compile_bundle(
-        project_id=project_id,
-        shot=shot,
-        world=snapshot,
-        profile=wiring.backend.capabilities(),
-        defaults=load_family_defaults(family),
-        registry=store.registry_rows(family),
-        attempt=attempt,
-        blobs=store.blobs,
-        parent_take=parent_take,
-        parent_video=parent_video,
-        frame_extractor=wiring.frame_extractor,
-        frame_scorer=(
-            wiring.frame_scorer_factory(parent_video) if parent_video is not None else None
-        ),
-        hardening=hardening,
-        chain_rank=chain_rank,
-    )
 
 
 def main() -> None:

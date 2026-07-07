@@ -13,7 +13,22 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import JsonValue
 
-from raccord.lint.models import Box, Pose
+from raccord.lint.models import Box, ContractView, Pose, Verdict
+
+
+class FrameVerifier(Protocol):
+    """Judges already-decoded frames against a contract (M10).
+
+    The frames-first sibling of :class:`raccord.orchestrate.ports.Verifier`:
+    the pipeline verifies stored take bytes, while external frames (the
+    ComfyUI node path) arrive pre-decoded. A stack that implements both
+    should route its bytes path through ``verify_frames`` so the two entry
+    points share one code path.
+    """
+
+    def verify_frames(self, frames: Sequence[NDArray[np.uint8]], contract: ContractView) -> Verdict:
+        """Run the check suite over the frames and fuse a verdict."""
+        ...
 
 
 class VideoReader(Protocol):

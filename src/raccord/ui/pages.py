@@ -10,6 +10,7 @@ from importlib import resources
 import jinja2
 from pydantic import JsonValue
 
+from raccord.api import ContinuityContract
 from raccord.report.rows import drift_trends
 from raccord.report.svg import HeatmapRow, heatmap_strip, sparkline_svg
 from raccord.ui import data
@@ -105,12 +106,6 @@ def world_browser(store: WorldStore) -> str:
     return _ENV.get_template("world.html.j2").render(world=data.world_json(store))
 
 
-def contract_preview(store: WorldStore, shot_id: str, family: str) -> str:
-    """Human-readable obligations with rule provenance, BEFORE rendering.
-
-    Raises:
-        NotFoundError: If the shot does not exist.
-    """
-    return _ENV.get_template("contract.html.j2").render(
-        contract=data.contract_json(store, shot_id, family)
-    )
+def contract_preview(contract: ContinuityContract) -> str:
+    """Human-readable obligations with rule provenance, BEFORE rendering."""
+    return _ENV.get_template("contract.html.j2").render(contract=data.contract_json(contract))

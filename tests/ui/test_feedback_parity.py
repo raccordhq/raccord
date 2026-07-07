@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
+import raccord.api as api_module
 import raccord.cli.app as cli_module
 import raccord.report.feedback as feedback_module
 import raccord.ui.server as server_module
@@ -15,12 +16,16 @@ from raccord.world.store import WorldStore
 from tests.ui.conftest import make_facade, seed_fixture_project
 
 
-def test_cli_and_api_share_the_feedback_functions() -> None:
-    """Not just equal behavior: literally the same function objects."""
-    assert cli_module.accept_take is feedback_module.accept_take  # type: ignore[attr-defined]
-    assert cli_module.override_take is feedback_module.override_take  # type: ignore[attr-defined]
-    assert server_module.accept_take is feedback_module.accept_take  # type: ignore[attr-defined]
-    assert server_module.override_take is feedback_module.override_take  # type: ignore[attr-defined]
+def test_cli_and_ui_share_the_facade_feedback_functions() -> None:
+    """Not just equal behavior: one door (M10), one implementation (M5).
+
+    The CLI and the daemon both hold THE api module, and the api's
+    accept/override delegate to the same report-layer functions.
+    """
+    assert cli_module.api is api_module  # type: ignore[attr-defined]
+    assert server_module.api is api_module  # type: ignore[attr-defined]
+    assert api_module._accept_take is feedback_module.accept_take  # type: ignore[attr-defined]
+    assert api_module._override_take is feedback_module.override_take  # type: ignore[attr-defined]
 
 
 def _feedback_rows(root: Path) -> list[tuple[str, str]]:

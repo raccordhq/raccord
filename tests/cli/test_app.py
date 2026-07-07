@@ -170,9 +170,8 @@ def test_rerender_refuses_a_tampered_manifest(project: Path, tmp_path: Path) -> 
 
 def test_orchestrator_wiring_honors_project_config(project: Path) -> None:
     """Configured budgets/device profile reach the scheduler unchanged."""
-    from raccord.cli.app import _orchestrator
-    from raccord.cli.backends import wire_backend
-    from raccord.cli.config import BudgetsConfig, DeviceProfileConfig, ProjectConfig
+    from raccord.api import _orchestrator, _wire_backend
+    from raccord.core.config import BudgetsConfig, DeviceProfileConfig, ProjectConfig
     from raccord.orchestrate.queue import JobQueue
     from raccord.orchestrate.scheduler import Budgets, DeviceProfile
 
@@ -182,7 +181,7 @@ def test_orchestrator_wiring_honors_project_config(project: Path) -> None:
         budgets=BudgetsConfig(max_attempts=1, max_gpu_minutes=2.5),
     )
     with WorldStore(project) as store, JobQueue(project) as queue:
-        orchestrator = _orchestrator(store, queue, wire_backend("fake", store), config)
+        orchestrator = _orchestrator(store, queue, _wire_backend("fake", store), config)
         assert orchestrator._budgets == Budgets(max_attempts=1, max_gpu_minutes=2.5)
         assert orchestrator._device == DeviceProfile(vram_gb=8.0, phase_batch_size=2)
 

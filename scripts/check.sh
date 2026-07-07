@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-uv run ruff check src tests
-uv run ruff format --check src tests
+uv run ruff check src tests comfyui_raccord
+uv run ruff format --check src tests comfyui_raccord
 uv run mypy
 uv run pytest -q

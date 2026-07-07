@@ -9,7 +9,7 @@ Raccord is a local-first continuity engine for generative video: the user define
 4. **docs/PROGRESS.md** — milestone status table; **docs/adr/** — architecture decisions.
 
 ## Layer map
-Strict downward imports only: cli→any; ui→report,orchestrate,compile,lint,world,core (orchestrate ONLY via ui/facade.py); report→lint,world,core; repair→lint,world,core; export→world,core; lint→world,core; orchestrate→compile,lint,world,core; compile→world,core; adapters→compile,core; world→core; core→nothing.
+Strict downward imports only: cli→api,export,report,ui,world,core; ui→api,report,world,core; api→adapters,orchestrate,repair,report,compile,lint,world,core; report→lint,world,core; repair→lint,world,core; export→world,core; lint→world,core; orchestrate→compile,lint,world,core; compile→world,core; adapters→compile,core; world→core; core→nothing. `src/raccord/api.py` is the ONE public facade (semver-committed, docs/api.md): cli and ui reach compile/lint/orchestrate/adapters/repair only through it. The top-level `comfyui_raccord/` node pack imports ONLY raccord.api.
 
 ## INVARIANTS
 - I1 Layer imports flow downward only (rule above). No cycles.

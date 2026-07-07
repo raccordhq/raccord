@@ -7,9 +7,7 @@ contract: what the linter persisted is what the client charts).
 
 from pydantic import JsonValue
 
-from raccord.compile.calibration import project_thresholds
-from raccord.compile.contract import build_contract
-from raccord.compile.defaults import load_family_defaults
+from raccord.api import ContinuityContract
 from raccord.report.rows import drift_trends, latest_verdict, shot_rows
 from raccord.report.worldtext import describe_rule, entity_names, timeline_entries
 from raccord.world.store import VerdictRecord, WorldStore
@@ -146,21 +144,14 @@ def world_json(store: WorldStore) -> dict[str, JsonValue]:
     return {"entities": entities, "rules": rules, "timeline": timeline}
 
 
-def contract_json(store: WorldStore, shot_id: str, family: str) -> dict[str, JsonValue]:
-    """A shot's continuity contract BEFORE rendering, provenance included.
+def contract_json(contract: ContinuityContract) -> dict[str, JsonValue]:
+    """A compiled continuity contract as JSON, provenance included.
 
-    Compiled at the head world version with the project's calibrated
-    thresholds — exactly what the next render would be judged against.
-
-    Raises:
-        NotFoundError: If the shot does not exist.
+    Pure shaping over :func:`raccord.api.shot_contract`'s result — the
+    contract is compiled at the head world version with the project's
+    calibrated thresholds, exactly what the next render would be judged
+    against.
     """
-    shot = store.shot(shot_id)
-    defaults = load_family_defaults(family)
-    thresholds = project_thresholds(defaults.thresholds, store)
-    contract = build_contract(
-        shot, store.world().at(shot.story_pos), defaults, thresholds=thresholds
-    )
     obligations: list[JsonValue] = []
     for ob in contract.obligations:
         provenance: JsonValue = None
@@ -183,8 +174,8 @@ def contract_json(store: WorldStore, shot_id: str, family: str) -> dict[str, Jso
             }
         )
     return {
-        "shot_id": shot.shot_id,
-        "story_pos": str(shot.story_pos),
+        "shot_id": contract.shot_id,
+        "story_pos": str(contract.story_pos),
         "text": contract.render_text(),
         "obligations": obligations,
     }

@@ -7,4 +7,7 @@ Detailed specs arrive as docs/milestones/M<n>.md via later prompts. Index:
 - M5 appearance/prop checks, chain-frame selection, ladder 1–3, calibration (Phase-1 start)
 - M6 rules in full (typed union, both-direction lowering), geometry/screen-grammar check, timeline tooling
 - M7 targeted repair passes (ladder step 4, repair layer) + rationed semantic judge
+- M8 multi-family backends (ltx2/hunyuan), model registry CLI, OTIO/EDL/FCPXML export
+- M9 daemon + web UI: dashboard, take room, world browser, contract preview (L5)
+- M10 raccord.api facade + ComfyUI node pack → Phase-2 complete
 Status table maintained in docs/PROGRESS.md.

@@ -1,6 +1,6 @@
 [project]
 name = "raccord"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local-first continuity engine for generative video."
 requires-python = ">=3.11"
 dependencies = [
@@ -53,7 +53,7 @@ packages = ["src/raccord"]
 
 [tool.ruff]
 line-length = 100
-src = ["src", "tests"]
+src = ["src", "tests", "."]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "UP", "B", "SIM"]
@@ -61,7 +61,7 @@ select = ["E", "W", "F", "I", "UP", "B", "SIM"]
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src/raccord", "tests"]
+files = ["src/raccord", "comfyui_raccord", "tests"]
 mypy_path = ["src"]
 explicit_package_bases = true
 

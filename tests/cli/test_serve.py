@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from raccord.cli.app import _daemon_app, app
-from raccord.cli.config import load_config
+from raccord.core.config import load_config
 from raccord.core.errors import RaccordError
 
 runner = CliRunner()

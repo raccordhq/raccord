@@ -1,28 +1,21 @@
 """Fixtures for the daemon tests: fixture project, facade, app factory."""
 
-from io import StringIO
 from pathlib import Path
 
 import pytest
 from pydantic import JsonValue
-from rich.console import Console
 
+from raccord import api
 from raccord.adapters.fake_backend import (
     FAKE_CHECKPOINT_HASH,
     FAKE_CHECKPOINT_NAME,
     FAKE_FAMILY,
-    FakeBackend,
-    SyntheticFrameExtractor,
 )
-from raccord.lint.synthetic import SyntheticVerifier, synthetic_embedders, tail_scorer_for
-from raccord.orchestrate.ports import Repairer
-from raccord.orchestrate.queue import JobQueue
-from raccord.orchestrate.scheduler import Orchestrator
-from raccord.repair.synthetic import SyntheticColorRepairer, SyntheticIdentityRepairer
-from raccord.ui.facade import OnProgress, OrchestratorFacade
+from raccord.core.config import ProjectConfig, write_config
+from raccord.lint.synthetic import synthetic_embedders
+from raccord.ui.facade import OrchestratorFacade
 from raccord.world.rules import LightingContinuity
 from raccord.world.store import WorldStore
-from tests.orchestrate.fakes import AdapterRenderBackend
 from tests.world.fakes import character_descriptor
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"synthetic-reference-image"
@@ -32,30 +25,19 @@ IDENTITY_CURVE: list[JsonValue] = [1.0, 0.9, None, 0.2, 0.1]
 FAILING_SPANS: list[JsonValue] = [[3, 5]]
 
 
-def make_facade(root: Path, repairers: tuple[Repairer, ...] | None = None) -> OrchestratorFacade:
-    """A facade over the fake pipeline, mirroring the CLI's wiring."""
-    wired: tuple[Repairer, ...] = (
-        repairers
-        if repairers is not None
-        else (SyntheticIdentityRepairer(), SyntheticColorRepairer())
-    )
+def _init_project(root: Path) -> None:
+    """Make ``root`` an initialized raccord project (idempotent)."""
+    root.mkdir(parents=True, exist_ok=True)
+    if not (root / ".raccord" / "config.json").exists():
+        with WorldStore(root):
+            pass
+        write_config(root, ProjectConfig(project_id="proj-test"))
 
-    def factory(store: WorldStore, queue: JobQueue, on_progress: OnProgress) -> Orchestrator:
-        return Orchestrator(
-            store,
-            queue,
-            AdapterRenderBackend(FakeBackend(store.blobs)),
-            SyntheticVerifier(store),
-            project_id="proj-test",
-            family=FAKE_FAMILY,
-            frame_extractor=SyntheticFrameExtractor(),
-            frame_scorer_factory=tail_scorer_for,
-            repairers=wired,
-            console=Console(file=StringIO(), width=120),
-            on_progress=on_progress,
-        )
 
-    return OrchestratorFacade(root, factory, family=FAKE_FAMILY, repairers=wired, poll_seconds=0.05)
+def make_facade(root: Path) -> OrchestratorFacade:
+    """A facade over the fake pipeline, exactly as the CLI wires it (M10)."""
+    _init_project(root)
+    return OrchestratorFacade(api.open_project(root), poll_seconds=0.05)
 
 
 def seed_fixture_project(root: Path) -> dict[str, str]:
@@ -64,6 +46,7 @@ def seed_fixture_project(root: Path) -> dict[str, str]:
     Scene 1 carries a strict LightingContinuity rule so color obligations
     compile WITH provenance (M6), and Elena switches state at 1.3.
     """
+    _init_project(root)
     ids: dict[str, str] = {}
     with WorldStore(root) as store:
         elena = store.create_entity("Elena", character_descriptor())
@@ -126,6 +109,7 @@ def seed_fixture_project(root: Path) -> dict[str, str]:
 
 def seed_renderable_project(root: Path) -> str:
     """A minimal project the fake backend renders to a passing verdict."""
+    _init_project(root)
     with WorldStore(root) as store:
         elena = store.create_entity("Elena", character_descriptor())
         state = store.state_id(elena, "default")
