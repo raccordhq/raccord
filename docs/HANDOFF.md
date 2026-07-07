@@ -3,62 +3,60 @@
 > Read this first in every new session. Overwritten by /handoff.
 
 ## Current milestone + status
-M8 done, committed (`24e6a13`). check.sh green (ruff, mypy --strict, 472
-CPU-only tests + 1 designed skip: hunyuan i2v conformance — that family is
-T2V-only). Tree clean; the stray docs/Raccord.lnk from last session was
-deleted. M9 has no spec yet (docs/milestones/M9.md) — stop and say so if
-asked to implement it early.
+M9 done, committed (`0dc5b16`). check.sh green (ruff, mypy --strict, 513
+CPU-only tests + 1 designed skip: hunyuan i2v conformance). Tree clean.
+M10 has no spec yet (docs/milestones/M10.md) — stop and say so if asked
+to implement it early.
 
 ## Just completed (this session)
-- Multi-family backends: ComfyUIAdapter parameterized by family; template
-  routing is family data (t2v_template/i2v_template in data/<family>.json,
-  null i2v ⇔ supports_i2v=false). New ltx2 + hunyuan families: capability
-  profiles, identity templates (ltx2.j2/hunyuan.j2), thresholds, workflow
-  templates ltx2_t2v/ltx2_i2v/hunyuan_t2v.
-- Conformance suite (tests/adapters/test_conformance.py) over the three
-  families; wan lowering pinned byte-for-byte by golden hashes in
-  tests/adapters/test_wan_regression.py.
-- Reproducibility guard (adapters/registry.py): lower() refuses unpinned /
-  hash-mismatched models; ComfyUIAdapter requires pins, FakeBackend takes
-  them optionally (CLI wires the project registry in).
-- Model registry CLI: raccord model scan/list/verify; schema v7 adds
-  model_registry.source_path; sha256_file streams; drift never re-pins.
-- New export layer (export→world,core; layer map updated in CLAUDE.md +
-  tests/test_architecture.py): raccord export <pattern> --format
-  otio|edl|fcpxml --dir <out>. Accepted takes in story order, deterministic
-  media names (s04_sh02_t3_91c2.mp4), per-clip {take_id, bundle_hash,
-  verdict, attempts}, labeled gaps + export_report.json, byte-identical
-  repeated exports.
+- Daemon: `raccord serve` (cli/app.py `_daemon_app`) — FastAPI/uvicorn,
+  localhost, NO auth (docs/ui.md); JSON API + pages + worker thread in
+  ui/server.py, ui/pages.py, ui/facade.py, ui/data.py, ui/events.py.
+- API: project / shots (worst-first param) / takes (curves as arrays) /
+  world / contracts (M6 provenance); /blobs/<sha> honors HTTP Range
+  (206/416, magic-byte content types); /api/events is SSE from a new
+  scheduler `on_progress` hook through a replaying EventBus.
+- Screens (Jinja2 + vanilla JS + inline SVG, buildless): dashboard
+  (worst-first, per-character drift trends, GPU-minutes, render button),
+  take room (video, check-curve heatmap with failing spans shaded, canon
+  + adjacent-passing panes, accept/override/re-roll/repair), world
+  browser, contract preview.
+- Shared paths: report/feedback.py (CLI + API accept/override — function
+  identity + threshold parity tested); orchestrate/actions.py
+  `enqueue_repair_for_take` (ladder-4 gates over stored verdicts, via new
+  lint `verdict_from_record`); extractions report/svg.py (+ heatmap),
+  report/rows.py, report/worldtext.py; new ui layer — orchestrate ONLY
+  via ui/facade.py (tests/test_architecture.py), CLAUDE.md map updated.
 
 ## Known gaps / TODOs
-- Real HTTP ComfyClient still unwired (cli/backends.py raises for comfyui);
-  ltx2/hunyuan workflow graphs are plausible placeholders pending
-  validation against real ComfyUI node packs.
-- Prop (inpaint) synthetic repairer unwired (cli/backends.py: identity +
-  color only); judge unwired in SyntheticVerifier (lint/synthetic.py) and
-  JudgeConfig not threaded from cli/app.py into VerdictEngine.
-- Carried: intra-clip stability check (blueprint L4); L5 dashboard extras
-  (take room, world browser — export now exists); character-color
+- Real HTTP ComfyClient still unwired (cli/backends.py raises for
+  comfyui; serve --backend comfyui refuses); ltx2/hunyuan workflow graphs
+  unvalidated against real ComfyUI node packs.
+- Prop (inpaint) repairer unwired (cli/backends.py: identity+color only);
+  judge unwired in SyntheticVerifier (lint/synthetic.py); JudgeConfig not
+  threaded from cli/app.py into VerdictEngine.
+- UI: no take-reject button (feedback API supports it — dashboard/take
+  room only accept/override); daemon embeddings refresh runs per batch in
+  the cli factory (cli/app.py `_daemon_app`), synthetic stack only.
+- Carried: intra-clip stability check (blueprint L4); character-color
   obligations unchecked (lint/color.py = locations); geometry/axis/style
-  unchecked in fake pipeline; wardrobe/lighting_setup descriptors; registry
-  capabilities column write-only; CLI take-reject path missing (feedback
-  API supports it); scripts/smoke_ml.py untested without [ml].
+  unchecked in fake pipeline; wardrobe/lighting_setup descriptors;
+  registry capabilities column write-only; scripts/smoke_ml.py untested
+  without [ml].
 
-## Next milestone: M9 (spec pending)
-Blueprint remainders, likely: real HTTP ComfyClient (renders the new
-families for real), intra-clip stability check, L5 dashboard/take room,
-ComfyUI node pack or Python API. Read the spec against BLUEPRINT L3–L5,
-then plan per /milestone.
+## Next milestone: M10 (spec pending)
+Blueprint remainders, likely: real HTTP ComfyClient (render the three
+families for real, honoring the reproducibility guard), intra-clip
+stability check (also scores chain candidates), ComfyUI node pack or
+Python API mirroring the CLI. Read the spec against BLUEPRINT L2–L4.
 
 ## Session decisions not yet in BLUEPRINT/ADRs (ADR candidates)
-- Identity-template segment keys (hair/eyes/…) are shared across families:
-  the ladder's hardening vocabulary is family-independent by construction.
-- Adapter pin guard is structural (PinnedModel protocol) so adapters never
-  import world (I1); it compares hashes against the registry and never
-  re-hashes files at lower time — re-hashing is model verify's job.
-- Export acceptance: latest feedback on a take decides (a later reject
-  rescinds an accept); the most recently accepted take per shot exports.
-- Export gaps take the lower-median clip length (fallback 48 frames);
-  timeline rate defaults to 24 fps because EDL needs SMPTE timecode.
-- EDL/FCPXML ship via plugin packages (otio-cmx3600-adapter,
-  otio-fcpx-xml-adapter) — OTIO 0.18 core only bundles otio_json.
+- Daemon trust model: no auth, localhost bind; UI is a local cockpit,
+  never a web service (docs/ui.md).
+- SSE via plain StreamingResponse (no sse-starlette); EventBus keeps a
+  bounded replay (256) so late/reconnecting subscribers see history —
+  duplicates tolerated because events drive refreshes, not state.
+- UI repair eligibility reads the latest verdict CARRYING CHECKS (the
+  budget-exhaustion "fail" row on top never blocks a human repair).
+- Worker owns per-thread store/queue; cli injects an orchestrator
+  factory; backend wiring never crosses into the ui layer (I1).
