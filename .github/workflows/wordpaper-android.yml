@@ -8,6 +8,11 @@ on:
     tags:
       - "wordpaper-v*"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Publish a release with this tag (e.g. wordpaper-v0.1.0); empty = build only"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -33,11 +38,15 @@ jobs:
         run: ./gradlew --no-daemon assembleRelease
 
       - name: Stamp APK name
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
         run: |
+          REF_TAG=""
           case "$GITHUB_REF" in
-            refs/tags/wordpaper-v*) OUT="WordPaper-${GITHUB_REF_NAME#wordpaper-}.apk" ;;
-            *) OUT="WordPaper-dev.apk" ;;
+            refs/tags/wordpaper-v*) REF_TAG="$GITHUB_REF_NAME" ;;
           esac
+          TAG="${INPUT_TAG:-$REF_TAG}"
+          if [ -n "$TAG" ]; then OUT="WordPaper-${TAG#wordpaper-}.apk"; else OUT="WordPaper-dev.apk"; fi
           cp app/build/outputs/apk/release/app-release.apk "$OUT"
           echo "Built $OUT"
 
@@ -48,10 +57,12 @@ jobs:
           path: wordpaper/WordPaper-*.apk
 
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/wordpaper-v')
+        if: startsWith(github.ref, 'refs/tags/wordpaper-v') || inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          name: "WordPaper ${{ github.ref_name }}"
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: "WordPaper ${{ inputs.release_tag || github.ref_name }}"
           files: wordpaper/WordPaper-*.apk
           body: |
             Daily word-of-the-day wallpaper for Android (8.0+).
