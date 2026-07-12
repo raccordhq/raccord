@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Definition card -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,38 h40 a8,8 0 0 1 8,8 v16 a8,8 0 0 1 -8,8 h-40 a8,8 0 0 1 -8,-8 v-16 a8,8 0 0 1 8,-8 z" />
+    <!-- Word line (accent) -->
+    <path
+        android:fillColor="#54A0FF"
+        android:pathData="M33,45 h18 a2.5,2.5 0 0 1 0,5 h-18 a2.5,2.5 0 0 1 0,-5 z" />
+    <!-- Definition lines -->
+    <path
+        android:fillColor="#B9C7D6"
+        android:pathData="M33,56 h30 a2,2 0 0 1 0,4 h-30 a2,2 0 0 1 0,-4 z" />
+    <path
+        android:fillColor="#B9C7D6"
+        android:pathData="M33,63 h22 a2,2 0 0 1 0,4 h-22 a2,2 0 0 1 0,-4 z" />
+</vector>

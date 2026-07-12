@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WordPaper</string>
+
+    <!-- Main screen -->
+    <string name="today_word_label">Today: %1$s · %2$s</string>
+    <string name="styles_label">Styles</string>
+    <string name="new_style">New</string>
+    <string name="edit_style">Edit</string>
+    <string name="duplicate_style">Duplicate</string>
+    <string name="delete_style">Delete</string>
+    <string name="set_wallpaper_now">Set as wallpaper</string>
+    <string name="shuffle_word">Try a different word today</string>
+    <string name="daily_switch">New word as wallpaper every midnight</string>
+    <string name="target_label">Apply to</string>
+    <string name="target_home">Home</string>
+    <string name="target_lock">Lock</string>
+    <string name="target_both">Both</string>
+    <string name="applied_toast">Wallpaper updated</string>
+    <string name="error_wallpaper">Could not set the wallpaper on this device</string>
+    <string name="delete_confirm_title">Delete style?</string>
+    <string name="delete_confirm_msg">“%1$s” will be removed. Built-in styles stay.</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete">Delete</string>
+    <string name="preview_cd">Wallpaper preview</string>
+
+    <!-- Style editor -->
+    <string name="editor_title_new">New style</string>
+    <string name="editor_title_edit">Edit style</string>
+    <string name="style_name_hint">Style name</string>
+    <string name="new_style_default_name">My style</string>
+    <string name="duplicate_suffix">%1$s copy</string>
+    <string name="section_box">Definition box</string>
+    <string name="box_mode_card">Card</string>
+    <string name="box_mode_outline">Outline</string>
+    <string name="box_mode_none">None</string>
+    <string name="corner_radius">Corner radius</string>
+    <string name="box_opacity">Box opacity</string>
+    <string name="position_label">Position on screen</string>
+    <string name="position_top">Top</string>
+    <string name="position_center">Center</string>
+    <string name="position_bottom">Bottom</string>
+    <string name="section_typography">Typography</string>
+    <string name="font_sans">Sans</string>
+    <string name="font_serif">Serif</string>
+    <string name="font_mono">Mono</string>
+    <string name="word_size">Word size</string>
+    <string name="show_phonetic">Show pronunciation</string>
+    <string name="show_example">Show example sentence</string>
+    <string name="section_colors">Colors</string>
+    <string name="color_bg_top">Background (top)</string>
+    <string name="color_bg_bottom">Background (bottom)</string>
+    <string name="color_box">Box</string>
+    <string name="color_text">Text</string>
+    <string name="color_accent">Accent</string>
+    <string name="hex_hint">#RRGGBB</string>
+    <string name="save_style">Save style</string>
+    <string name="style_saved_toast">Style saved</string>
+    <string name="pick_color_title">Pick a color</string>
+</resources>
