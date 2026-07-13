@@ -7,6 +7,10 @@ import org.json.JSONObject
 /**
  * Everything that controls how the definition box looks on the wallpaper.
  * Colors are "#RRGGBB" strings; sizes are device-independent knobs.
+ *
+ * [scene] draws decorative artwork (procedural, deterministic) between the
+ * background gradient and the definition box. [tier] marks how a built-in
+ * style is obtained in monetized builds: free, or unlocked via rewarded ad.
  */
 data class WallpaperStyle(
     val id: String,
@@ -25,6 +29,8 @@ data class WallpaperStyle(
     val wordScale: Int,
     val showPhonetic: Boolean,
     val showExample: Boolean,
+    val scene: String = SCENE_NONE,
+    val tier: String = TIER_FREE,
 ) {
     companion object {
         const val BOX_CARD = "card"
@@ -36,6 +42,14 @@ data class WallpaperStyle(
         const val FONT_SANS = "sans"
         const val FONT_SERIF = "serif"
         const val FONT_MONO = "mono"
+        const val SCENE_NONE = "none"
+        const val SCENE_SAKURA = "sakura"
+        const val SCENE_STARS = "stars"
+        const val TIER_FREE = "free"
+        const val TIER_REWARD = "reward"
+
+        val SCENES = listOf(SCENE_NONE, SCENE_SAKURA, SCENE_STARS)
+        val TIERS = listOf(TIER_FREE, TIER_REWARD)
     }
 }
 
@@ -59,6 +73,8 @@ object StyleCodec {
         .put("wordScale", style.wordScale)
         .put("showPhonetic", style.showPhonetic)
         .put("showExample", style.showExample)
+        .put("scene", style.scene)
+        .put("tier", style.tier)
 
     fun fromJson(o: JSONObject): WallpaperStyle = WallpaperStyle(
         id = o.getString("id"),
@@ -77,6 +93,8 @@ object StyleCodec {
         wordScale = o.optInt("wordScale", 100),
         showPhonetic = o.optBoolean("showPhonetic", true),
         showExample = o.optBoolean("showExample", true),
+        scene = o.optString("scene", WallpaperStyle.SCENE_NONE),
+        tier = o.optString("tier", WallpaperStyle.TIER_FREE),
     )
 
     fun listToJson(styles: List<WallpaperStyle>): String {
@@ -97,6 +115,7 @@ object StyleCodec {
 object StyleStore {
 
     fun builtIns(): List<WallpaperStyle> = listOf(
+        // ---- Free tier -------------------------------------------------
         WallpaperStyle(
             id = "builtin_paper", name = "Ink & Paper", builtIn = true,
             bgTop = "#F5EFE2", bgBottom = "#EDE2CC",
@@ -132,6 +151,36 @@ object StyleStore {
             cornerRadius = 32, position = WallpaperStyle.POS_CENTER,
             font = WallpaperStyle.FONT_SANS,
             wordScale = 110, showPhonetic = true, showExample = true,
+        ),
+        WallpaperStyle(
+            id = "builtin_blueprint", name = "Blueprint", builtIn = true,
+            bgTop = "#14274E", bgBottom = "#14274E",
+            boxMode = WallpaperStyle.BOX_OUTLINE, boxColor = "#14274E", boxOpacity = 0,
+            textColor = "#DCE8FF", accentColor = "#6FA8FF",
+            cornerRadius = 4, position = WallpaperStyle.POS_CENTER,
+            font = WallpaperStyle.FONT_MONO,
+            wordScale = 95, showPhonetic = true, showExample = true,
+        ),
+        // ---- Premium scene styles (rewarded unlock in store builds) ----
+        WallpaperStyle(
+            id = "builtin_sakura", name = "Sakura", builtIn = true,
+            bgTop = "#FFF5F1", bgBottom = "#FFDCE8",
+            boxMode = WallpaperStyle.BOX_CARD, boxColor = "#FFFFFF", boxOpacity = 88,
+            textColor = "#4A2C3A", accentColor = "#D6336C",
+            cornerRadius = 26, position = WallpaperStyle.POS_BOTTOM,
+            font = WallpaperStyle.FONT_SERIF,
+            wordScale = 100, showPhonetic = true, showExample = true,
+            scene = WallpaperStyle.SCENE_SAKURA, tier = WallpaperStyle.TIER_REWARD,
+        ),
+        WallpaperStyle(
+            id = "builtin_starlight", name = "Starlight", builtIn = true,
+            bgTop = "#0B1026", bgBottom = "#1B2A52",
+            boxMode = WallpaperStyle.BOX_CARD, boxColor = "#FFFFFF", boxOpacity = 10,
+            textColor = "#E9EEFF", accentColor = "#FFD86B",
+            cornerRadius = 28, position = WallpaperStyle.POS_CENTER,
+            font = WallpaperStyle.FONT_SANS,
+            wordScale = 100, showPhonetic = true, showExample = true,
+            scene = WallpaperStyle.SCENE_STARS, tier = WallpaperStyle.TIER_REWARD,
         ),
     )
 

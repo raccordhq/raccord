@@ -15,9 +15,11 @@ typography — with a live preview that is pixel-identical to what gets set.
 - **Deterministic schedule**: the same date shows the same word for everyone
   (a coprime-multiplier walk over the list, so consecutive days feel shuffled
   and nothing repeats for ~11 months). Not feeling today's word? *Shuffle* it.
-- **4 starter styles**: Ink & Paper (serif on cream), Midnight Glass (frosted
-  card on a deep gradient), Terminal (green mono outline), Sunrise (warm
-  gradient card).
+- **5 free starter styles**: Ink & Paper (serif on cream), Midnight Glass
+  (frosted card on a deep gradient), Terminal (green mono outline), Sunrise
+  (warm gradient card), Blueprint (mono on drafting blue) — plus premium
+  *scene* styles (Sakura's blossom branch, Starlight's star field) drawn
+  procedurally behind the word card.
 - **Style editor**: duplicate a starter or start fresh; every style is yours to
   tweak and save. Styles are plain JSON in app preferences.
 - Home screen, lock screen, or both.
@@ -38,11 +40,24 @@ the wallpaper.
 > Tip: [Obtainium](https://github.com/ImranR98/Obtainium) can auto-update the
 > app from this repository's releases.
 
+## Monetization scaffolding
+
+The app builds in two flavors:
+
+- **`foss`** — everything unlocked. This is the APK attached to releases.
+- **`store`** — the Play-Store-shaped build: 5 free styles, premium *scene*
+  styles (Sakura, Starlight) unlock via rewarded ad, and the style editor is
+  a one-time US $1.99 purchase. Ad and billing calls are placeholder stubs
+  behind small interfaces (`monetize/Monetize.kt`) — wire AdMob rewarded ads
+  and Play Billing there (plus your AdMob app ID in the manifest) before any
+  store submission.
+
 ## Build from source
 
 ```sh
-./gradlew assembleRelease   # needs JDK 17+ and the Android SDK (API 34)
-./gradlew test              # JVM unit tests, no device needed
+./gradlew assembleFossRelease      # everything-free build (needs JDK 17+, Android SDK 34)
+./gradlew assembleStoreRelease     # monetized build with stub ad/purchase gates
+./gradlew testFossReleaseUnitTest  # JVM unit tests, no device needed
 ```
 
 The release build is signed with the debug keystore for easy sideloading —

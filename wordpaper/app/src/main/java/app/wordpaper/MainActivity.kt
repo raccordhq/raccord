@@ -13,6 +13,7 @@ import app.wordpaper.data.Prefs
 import app.wordpaper.data.StyleStore
 import app.wordpaper.data.WallpaperStyle
 import app.wordpaper.data.WordBook
+import app.wordpaper.monetize.Monetize
 import app.wordpaper.render.WallpaperRenderer
 import app.wordpaper.ui.StyleAdapter
 import app.wordpaper.work.DailyWallpaperWorker
@@ -53,23 +54,29 @@ class MainActivity : AppCompatActivity() {
         list.adapter = adapter
 
         findViewById<MaterialButton>(R.id.styleNew).setOnClickListener {
-            startActivity(Intent(this, StyleEditorActivity::class.java))
+            withEditorAccess {
+                startActivity(Intent(this, StyleEditorActivity::class.java))
+            }
         }
         btnEdit.setOnClickListener {
             val style = StyleStore.selected(this)
             if (!style.builtIn) {
-                startActivity(
-                    Intent(this, StyleEditorActivity::class.java)
-                        .putExtra(StyleEditorActivity.EXTRA_STYLE_ID, style.id)
-                )
+                withEditorAccess {
+                    startActivity(
+                        Intent(this, StyleEditorActivity::class.java)
+                            .putExtra(StyleEditorActivity.EXTRA_STYLE_ID, style.id)
+                    )
+                }
             }
         }
         findViewById<MaterialButton>(R.id.styleDuplicate).setOnClickListener {
             val style = StyleStore.selected(this)
-            startActivity(
-                Intent(this, StyleEditorActivity::class.java)
-                    .putExtra(StyleEditorActivity.EXTRA_BASE_ID, style.id)
-            )
+            withEditorAccess {
+                startActivity(
+                    Intent(this, StyleEditorActivity::class.java)
+                        .putExtra(StyleEditorActivity.EXTRA_BASE_ID, style.id)
+                )
+            }
         }
         btnDelete.setOnClickListener { confirmDelete() }
 
@@ -122,8 +129,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refresh() {
+        val styles = StyleStore.all(this)
         val selected = StyleStore.selected(this)
-        adapter.submit(StyleStore.all(this), selected.id)
+        val locked = styles.filter { Monetize.styleLocked(this, it) }.map { it.id }.toSet()
+        adapter.submit(styles, selected.id, locked)
         btnEdit.isEnabled = !selected.builtIn
         btnDelete.isEnabled = !selected.builtIn
         val word = WallpaperApplier.todaysWord(this)
@@ -132,8 +141,42 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onStyleSelected(style: WallpaperStyle) {
+        if (Monetize.styleLocked(this, style)) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.locked_style_title, style.name))
+                .setMessage(R.string.locked_style_msg)
+                .setPositiveButton(R.string.watch_ad) { _, _ ->
+                    Monetize.rewardedGate.show(this) {
+                        Prefs.unlockStyle(this, style.id)
+                        Prefs.setSelectedStyleId(this, style.id)
+                        refresh()
+                    }
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+            return
+        }
         Prefs.setSelectedStyleId(this, style.id)
         refresh()
+    }
+
+    /** Runs [action] if the editor is available, otherwise shows the unlock dialog. */
+    private fun withEditorAccess(action: () -> Unit) {
+        if (!Monetize.editorLocked(this)) {
+            action()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.editor_locked_title)
+            .setMessage(R.string.editor_locked_msg)
+            .setPositiveButton(R.string.buy_unlock) { _, _ ->
+                Monetize.purchaseGate.purchaseEditor(this) {
+                    Prefs.setEditorUnlocked(this, true)
+                    action()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun renderPreview() {

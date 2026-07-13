@@ -47,6 +47,10 @@
     <string name="word_size">Word size</string>
     <string name="show_phonetic">Show pronunciation</string>
     <string name="show_example">Show example sentence</string>
+    <string name="scene_label">Scene</string>
+    <string name="scene_none">None</string>
+    <string name="scene_sakura">Sakura</string>
+    <string name="scene_stars">Starlight</string>
     <string name="section_colors">Colors</string>
     <string name="color_bg_top">Background (top)</string>
     <string name="color_bg_bottom">Background (bottom)</string>
@@ -57,4 +61,15 @@
     <string name="save_style">Save style</string>
     <string name="style_saved_toast">Style saved</string>
     <string name="pick_color_title">Pick a color</string>
+
+    <!-- Monetization (store flavor) -->
+    <string name="lock_badge">🔒</string>
+    <string name="locked_style_title">Unlock %1$s?</string>
+    <string name="locked_style_msg">Watch a short ad to unlock this premium style. It stays unlocked forever.</string>
+    <string name="watch_ad">Watch ad</string>
+    <string name="editor_locked_title">Create your own styles</string>
+    <string name="editor_locked_msg">Design, edit, and duplicate unlimited styles — including scene backgrounds — with a one-time purchase (US $1.99).</string>
+    <string name="buy_unlock">Unlock</string>
+    <string name="ad_stub_toast">Ad placeholder — style unlocked</string>
+    <string name="purchase_stub_toast">Purchase placeholder — editor unlocked</string>
 </resources>

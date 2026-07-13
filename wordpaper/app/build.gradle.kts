@@ -11,8 +11,27 @@ android {
         applicationId = "app.wordpaper"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    // foss: everything unlocked (sideload builds). store: 5 free styles,
+    // premium scene styles behind rewarded ads, editor behind a one-time
+    // purchase — with stub ad/billing gates until the real SDKs are wired.
+    flavorDimensions += "dist"
+    productFlavors {
+        create("foss") {
+            dimension = "dist"
+            buildConfigField("boolean", "MONETIZED", "false")
+        }
+        create("store") {
+            dimension = "dist"
+            buildConfigField("boolean", "MONETIZED", "true")
+        }
     }
 
     buildTypes {

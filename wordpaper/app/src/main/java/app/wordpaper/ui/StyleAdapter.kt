@@ -20,10 +20,12 @@ class StyleAdapter(private val onClick: (WallpaperStyle) -> Unit) :
 
     private var items: List<WallpaperStyle> = emptyList()
     private var selectedId: String = ""
+    private var lockedIds: Set<String> = emptySet()
 
-    fun submit(styles: List<WallpaperStyle>, selected: String) {
+    fun submit(styles: List<WallpaperStyle>, selected: String, locked: Set<String>) {
         items = styles
         selectedId = selected
+        lockedIds = locked
         notifyDataSetChanged()
     }
 
@@ -32,6 +34,7 @@ class StyleAdapter(private val onClick: (WallpaperStyle) -> Unit) :
         val swatch: FrameLayout = view.findViewById(R.id.swatch)
         val box: View = view.findViewById(R.id.swatchBox)
         val name: TextView = view.findViewById(R.id.styleName)
+        val lockBadge: TextView = view.findViewById(R.id.lockBadge)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
@@ -89,6 +92,7 @@ class StyleAdapter(private val onClick: (WallpaperStyle) -> Unit) :
         holder.box.layoutParams = lp
 
         holder.name.text = style.name
+        holder.lockBadge.visibility = if (style.id in lockedIds) View.VISIBLE else View.GONE
         val selected = style.id == selectedId
         holder.card.strokeWidth = if (selected) (2.5f * density).toInt() else 0
         holder.card.strokeColor = WallpaperRenderer.parseColor(style.accentColor)

@@ -73,6 +73,7 @@ class StyleEditorActivity : AppCompatActivity() {
                 id = newId(),
                 name = getString(R.string.duplicate_suffix, base.name),
                 builtIn = false,
+                tier = WallpaperStyle.TIER_FREE,
             )
         }
 
@@ -170,6 +171,26 @@ class StyleEditorActivity : AppCompatActivity() {
                     R.id.btnPosTop -> WallpaperStyle.POS_TOP
                     R.id.btnPosBottom -> WallpaperStyle.POS_BOTTOM
                     else -> WallpaperStyle.POS_CENTER
+                }
+            )
+            renderPreview()
+        }
+
+        val sceneGroup = findViewById<MaterialButtonToggleGroup>(R.id.sceneGroup)
+        sceneGroup.check(
+            when (working.scene) {
+                WallpaperStyle.SCENE_SAKURA -> R.id.btnSceneSakura
+                WallpaperStyle.SCENE_STARS -> R.id.btnSceneStars
+                else -> R.id.btnSceneNone
+            }
+        )
+        sceneGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked || suppress) return@addOnButtonCheckedListener
+            working = working.copy(
+                scene = when (checkedId) {
+                    R.id.btnSceneSakura -> WallpaperStyle.SCENE_SAKURA
+                    R.id.btnSceneStars -> WallpaperStyle.SCENE_STARS
+                    else -> WallpaperStyle.SCENE_NONE
                 }
             )
             renderPreview()
@@ -322,7 +343,7 @@ class StyleEditorActivity : AppCompatActivity() {
 
     private fun save() {
         val name = working.name.trim().ifEmpty { getString(R.string.new_style_default_name) }
-        val toSave = working.copy(name = name, builtIn = false)
+        val toSave = working.copy(name = name, builtIn = false, tier = WallpaperStyle.TIER_FREE)
         StyleStore.upsertCustom(this, toSave)
         Prefs.setSelectedStyleId(this, toSave.id)
         Toast.makeText(this, R.string.style_saved_toast, Toast.LENGTH_SHORT).show()

@@ -25,6 +25,16 @@
                 android:layout_width="48dp"
                 android:layout_height="26dp"
                 android:layout_gravity="center" />
+
+            <TextView
+                android:id="@+id/lockBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_margin="3dp"
+                android:text="@string/lock_badge"
+                android:textSize="13sp"
+                android:visibility="gone" />
         </FrameLayout>
 
         <TextView

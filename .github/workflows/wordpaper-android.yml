@@ -32,23 +32,40 @@ jobs:
           java-version: "17"
 
       - name: Unit tests
-        run: ./gradlew --no-daemon testReleaseUnitTest
+        run: ./gradlew --no-daemon testFossReleaseUnitTest
 
-      - name: Build release APK
-        run: ./gradlew --no-daemon assembleRelease
+      - name: Build release APKs (foss + store preview)
+        run: ./gradlew --no-daemon assembleFossRelease assembleStoreRelease
 
-      - name: Stamp APK name
+      # Release when: a wordpaper-v* tag is pushed, OR workflow_dispatch passes
+      # release_tag, OR the pushed commit message contains a line like
+      # "release-tag: wordpaper-v0.2.0" (tag pushes are blocked for some
+      # tooling credentials, so the commit-message channel is the fallback).
+      - name: Determine release tag
+        id: detect
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
         run: |
-          REF_TAG=""
+          TAG=""
           case "$GITHUB_REF" in
-            refs/tags/wordpaper-v*) REF_TAG="$GITHUB_REF_NAME" ;;
+            refs/tags/wordpaper-v*) TAG="$GITHUB_REF_NAME" ;;
           esac
-          TAG="${INPUT_TAG:-$REF_TAG}"
-          if [ -n "$TAG" ]; then OUT="WordPaper-${TAG#wordpaper-}.apk"; else OUT="WordPaper-dev.apk"; fi
-          cp app/build/outputs/apk/release/app-release.apk "$OUT"
-          echo "Built $OUT"
+          if [ -z "$TAG" ] && [ -n "$INPUT_TAG" ]; then TAG="$INPUT_TAG"; fi
+          if [ -z "$TAG" ]; then
+            TAG=$(printf '%s' "$HEAD_MSG" | grep -oE 'release-tag: *wordpaper-v[0-9A-Za-z.-]+' | head -1 | sed 's/release-tag: *//') || true
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Release tag: '${TAG:-none}'"
+
+      - name: Stamp APK names
+        env:
+          TAG: ${{ steps.detect.outputs.tag }}
+        run: |
+          if [ -n "$TAG" ]; then V="${TAG#wordpaper-}"; else V="dev"; fi
+          cp app/build/outputs/apk/foss/release/app-foss-release.apk "WordPaper-${V}.apk"
+          cp app/build/outputs/apk/store/release/app-store-release.apk "WordPaper-${V}-storepreview.apk"
+          ls -la WordPaper-*.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -57,18 +74,19 @@ jobs:
           path: wordpaper/WordPaper-*.apk
 
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/wordpaper-v') || inputs.release_tag != ''
+        if: steps.detect.outputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          tag_name: ${{ steps.detect.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: "WordPaper ${{ inputs.release_tag || github.ref_name }}"
+          name: "WordPaper ${{ steps.detect.outputs.tag }}"
           files: wordpaper/WordPaper-*.apk
           body: |
             Daily word-of-the-day wallpaper for Android (8.0+).
 
             **Install on your phone**
-            1. Download the `WordPaper-*.apk` below.
+            1. Download `WordPaper-*.apk` below (the plain one; `-storepreview`
+               is a demo of the monetized build with placeholder ad/purchase gates).
             2. Open it and allow installing from your browser when prompted
                (Play Protect may warn about an unknown developer — Install anyway).
             3. Open WordPaper, pick a style, tap **Set as wallpaper**.

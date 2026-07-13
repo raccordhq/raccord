@@ -53,6 +53,24 @@ object Prefs {
         sp(context).edit().putLong("last_applied_day", value).apply()
     }
 
+    /** Premium styles unlocked via rewarded ads (store flavor only). */
+    fun unlockedStyles(context: Context): Set<String> =
+        sp(context).getStringSet("unlocked_styles", emptySet()) ?: emptySet()
+
+    fun unlockStyle(context: Context, id: String) {
+        val set = unlockedStyles(context).toMutableSet()
+        set.add(id)
+        sp(context).edit().putStringSet("unlocked_styles", set).apply()
+    }
+
+    /** One-time style-editor purchase (store flavor only). */
+    fun editorUnlocked(context: Context): Boolean =
+        sp(context).getBoolean("editor_unlocked", false)
+
+    fun setEditorUnlocked(context: Context, value: Boolean) {
+        sp(context).edit().putBoolean("editor_unlocked", value).apply()
+    }
+
     /** "Shuffle" override: pins a specific word index for one specific day. */
     fun overrideEpochDay(context: Context): Long =
         sp(context).getLong("override_day", -1L)
