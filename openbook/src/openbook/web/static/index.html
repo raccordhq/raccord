@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenBook — translate any book into any language</title>
+<style>
+  :root {
+    --paper: #faf7f2;
+    --ink: #221f1b;
+    --muted: #6d655a;
+    --rule: #ddd5c8;
+    --accent: #8a5a2b;
+    --accent-soft: #f0e6d8;
+    --ok: #2f6b45;
+    --warn: #8a6a12;
+    --err: #9a3327;
+    --card: #ffffff;
+    --shadow: 0 1px 2px rgba(34,31,27,.06), 0 8px 24px rgba(34,31,27,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #16140f; --ink: #ece5da; --muted: #a0968a; --rule: #332e26;
+      --accent: #d2a06a; --accent-soft: #2a2118; --card: #1e1b15;
+      --ok: #7cc79a; --warn: #d9b356; --err: #e08476;
+      --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.3);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font: 16px/1.6 Georgia, 'Iowan Old Style', 'Noto Serif', serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 46rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
+  header { margin-bottom: 2.5rem; }
+  h1 { font-size: 2.1rem; margin: 0 0 .35rem; letter-spacing: -.01em; }
+  .tag { color: var(--muted); margin: 0; font-size: 1.02rem; }
+  .card {
+    background: var(--card); border: 1px solid var(--rule); border-radius: 10px;
+    padding: 1.4rem; box-shadow: var(--shadow); margin-bottom: 1.25rem;
+  }
+  label { display: block; font-size: .82rem; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--muted); margin-bottom: .4rem; font-family: system-ui, sans-serif; }
+  input, select, textarea, button {
+    font-family: system-ui, -apple-system, sans-serif; font-size: 1rem;
+    color: var(--ink); background: var(--paper);
+    border: 1px solid var(--rule); border-radius: 7px; padding: .6rem .7rem; width: 100%;
+  }
+  textarea { min-height: 8rem; resize: vertical; font-family: ui-monospace, monospace; font-size: .9rem; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .row { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; }
+  @media (max-width: 34rem) { .row { grid-template-columns: 1fr; } }
+  .field { margin-bottom: 1rem; }
+  .drop {
+    border: 2px dashed var(--rule); border-radius: 10px; padding: 2rem 1rem; text-align: center;
+    cursor: pointer; transition: border-color .15s, background .15s; background: transparent;
+  }
+  .drop:hover, .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .drop strong { display: block; font-size: 1.05rem; margin-bottom: .3rem; }
+  .drop span { color: var(--muted); font-size: .9rem; font-family: system-ui, sans-serif; }
+  button.primary {
+    background: var(--accent); color: #fff; border-color: var(--accent); cursor: pointer;
+    font-weight: 600; padding: .75rem 1rem; border-radius: 8px;
+  }
+  button.primary:disabled { opacity: .45; cursor: not-allowed; }
+  button.ghost { background: transparent; width: auto; padding: .45rem .8rem; cursor: pointer; font-size: .88rem; }
+  .hint { color: var(--muted); font-size: .85rem; font-family: system-ui, sans-serif; margin-top: .4rem; }
+  .bar { height: 8px; background: var(--accent-soft); border-radius: 99px; overflow: hidden; margin: .9rem 0 .5rem; }
+  .bar > i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .4s ease; }
+  .status { font-family: system-ui, sans-serif; font-size: .93rem; }
+  .meta { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; color: var(--muted);
+    font-family: system-ui, sans-serif; font-size: .85rem; margin-top: .7rem; }
+  .downloads { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
+  .downloads a {
+    text-decoration: none; border: 1px solid var(--rule); border-radius: 8px;
+    padding: .55rem .9rem; color: var(--ink); font-family: system-ui, sans-serif; font-size: .9rem;
+  }
+  .downloads a.pdf { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .downloads a:hover { border-color: var(--accent); }
+  .note { border-left: 3px solid var(--warn); padding: .5rem .8rem; margin-top: .8rem;
+    font-family: system-ui, sans-serif; font-size: .87rem; color: var(--muted); }
+  .note.err { border-color: var(--err); color: var(--err); }
+  .toggle { background: none; border: 0; color: var(--accent); padding: 0; width: auto;
+    cursor: pointer; font-family: system-ui, sans-serif; font-size: .88rem; }
+  h2 { font-size: 1.05rem; margin: 0 0 .9rem; }
+  .hidden { display: none !important; }
+  footer { color: var(--muted); font-size: .85rem; font-family: system-ui, sans-serif;
+    border-top: 1px solid var(--rule); padding-top: 1.2rem; margin-top: 2.5rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>OpenBook</h1>
+    <p class="tag">Upload a book in any format, choose any language, download the translation as a typeset PDF.</p>
+  </header>
+
+  <div class="card" id="setup">
+    <div class="field">
+      <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose a book file">
+        <strong id="dropTitle">Drop a book here, or click to choose</strong>
+        <span id="dropHint">EPUB · PDF · DOCX · TXT · Markdown · HTML</span>
+      </div>
+      <input type="file" id="file" class="hidden" aria-hidden="true">
+      <button class="toggle" id="pasteToggle" type="button">or paste text instead</button>
+    </div>
+
+    <div class="field hidden" id="pasteField">
+      <label for="text">Paste the text</label>
+      <textarea id="text" placeholder="Paste a chapter, an essay, or a whole book…"></textarea>
+      <div class="hint">Blank lines separate paragraphs. Lines like “Chapter One” start a new chapter.</div>
+    </div>
+
+    <div class="row">
+      <div class="field">
+        <label for="language">Translate into</label>
+        <input id="language" list="languages" placeholder="e.g. Japanese, or Middle Egyptian" autocomplete="off">
+        <datalist id="languages"></datalist>
+        <div class="hint">Any language — the list is only a shortcut.</div>
+      </div>
+      <div class="field">
+        <label for="model">Engine</label>
+        <select id="model"></select>
+        <div class="hint">The default favours accuracy over speed.</div>
+      </div>
+    </div>
+
+    <button class="primary" id="go" disabled>Translate this book</button>
+    <div class="note err hidden" id="setupError"></div>
+  </div>
+
+  <div class="card hidden" id="progressCard">
+    <h2 id="jobTitle">Working…</h2>
+    <div class="bar"><i id="barFill"></i></div>
+    <div class="status" id="statusLine">Starting…</div>
+    <div class="meta" id="jobMeta"></div>
+    <div class="downloads" id="downloads"></div>
+    <div id="notes"></div>
+    <div style="margin-top:1.1rem">
+      <button class="ghost" id="again">Translate another book</button>
+    </div>
+  </div>
+
+  <footer id="footer"></footer>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const state = { file: null, jobId: null, timer: null, config: null };
+
+  const els = {
+    drop: $("drop"), dropTitle: $("dropTitle"), dropHint: $("dropHint"), file: $("file"),
+    pasteToggle: $("pasteToggle"), pasteField: $("pasteField"), text: $("text"),
+    language: $("language"), languages: $("languages"), model: $("model"), go: $("go"),
+    setup: $("setup"), setupError: $("setupError"), progressCard: $("progressCard"),
+    jobTitle: $("jobTitle"), barFill: $("barFill"), statusLine: $("statusLine"),
+    jobMeta: $("jobMeta"), downloads: $("downloads"), notes: $("notes"), again: $("again"),
+    footer: $("footer"),
+  };
+
+  const FORMATS = [
+    ["pdf", "Download PDF"], ["markdown", "Markdown"], ["html", "HTML"], ["text", "Plain text"],
+  ];
+
+  function showError(message) {
+    els.setupError.textContent = message;
+    els.setupError.classList.remove("hidden");
+  }
+  function clearError() { els.setupError.classList.add("hidden"); }
+
+  function refreshButton() {
+    const hasBook = Boolean(state.file) || els.text.value.trim().length > 0;
+    els.go.disabled = !(hasBook && els.language.value.trim().length > 0);
+  }
+
+  function setFile(file) {
+    state.file = file || null;
+    if (file) {
+      els.dropTitle.textContent = file.name;
+      const size = file.size < 1024
+        ? `${file.size} bytes`
+        : file.size < 1024 * 1024
+          ? `${(file.size / 1024).toFixed(0)} KB`
+          : `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
+      els.dropHint.textContent = `${size} — click to choose a different file`;
+      els.pasteField.classList.add("hidden");
+      els.text.value = "";
+    } else {
+      els.dropTitle.textContent = "Drop a book here, or click to choose";
+      els.dropHint.textContent = "EPUB · PDF · DOCX · TXT · Markdown · HTML";
+    }
+    refreshButton();
+  }
+
+  els.drop.addEventListener("click", () => els.file.click());
+  els.drop.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); els.file.click(); }
+  });
+  els.file.addEventListener("change", () => setFile(els.file.files[0]));
+  ["dragenter", "dragover"].forEach((type) =>
+    els.drop.addEventListener(type, (e) => { e.preventDefault(); els.drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((type) =>
+    els.drop.addEventListener(type, (e) => { e.preventDefault(); els.drop.classList.remove("over"); }));
+  els.drop.addEventListener("drop", (e) => {
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]);
+  });
+
+  els.pasteToggle.addEventListener("click", () => {
+    els.pasteField.classList.toggle("hidden");
+    if (!els.pasteField.classList.contains("hidden")) { setFile(null); els.text.focus(); }
+  });
+  els.text.addEventListener("input", refreshButton);
+  els.language.addEventListener("input", refreshButton);
+
+  async function loadConfig() {
+    const response = await fetch("/api/config");
+    const config = await response.json();
+    state.config = config;
+    els.languages.innerHTML = config.languages
+      .map((l) => `<option value="${l.name}">${l.endonym}</option>`).join("");
+    els.model.innerHTML = config.models
+      .map((m) => `<option value="${m.id}"${m.id === config.default_model ? " selected" : ""}>${m.label}</option>`)
+      .join("");
+    els.dropHint.textContent = config.extensions.join(" · ").replace(/\./g, "").toUpperCase();
+    const limit = Math.round(config.max_upload_bytes / (1024 * 1024));
+    els.footer.textContent = config.ready
+      ? `Books up to ${limit} MB. Everything is translated on this machine's behalf and stored only here.`
+      : "No ANTHROPIC_API_KEY is configured, so translation will fail. Set it and restart the server.";
+    if (!config.ready) showError("The server has no ANTHROPIC_API_KEY configured.");
+  }
+
+  els.go.addEventListener("click", async () => {
+    clearError();
+    els.go.disabled = true;
+    const body = new FormData();
+    body.append("language", els.language.value.trim());
+    body.append("model", els.model.value);
+    if (state.file) {
+      body.append("file", state.file);
+    } else {
+      body.append("text", els.text.value);
+      body.append("title", (els.text.value.trim().split("\n")[0] || "Pasted text").slice(0, 60));
+    }
+    try {
+      const response = await fetch("/api/jobs", { method: "POST", body });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Could not start the translation.");
+      state.jobId = data.id;
+      els.setup.classList.add("hidden");
+      els.progressCard.classList.remove("hidden");
+      render(data);
+      poll();
+    } catch (error) {
+      showError(error.message);
+      els.go.disabled = false;
+    }
+  });
+
+  els.again.addEventListener("click", () => {
+    if (state.timer) clearInterval(state.timer);
+    state.timer = null; state.jobId = null;
+    els.progressCard.classList.add("hidden");
+    els.setup.classList.remove("hidden");
+    setFile(null); els.text.value = ""; refreshButton();
+  });
+
+  function poll() {
+    if (state.timer) clearInterval(state.timer);
+    state.timer = setInterval(async () => {
+      if (!state.jobId) return;
+      try {
+        const response = await fetch(`/api/jobs/${state.jobId}`);
+        if (!response.ok) throw new Error("The job could not be found.");
+        const job = await response.json();
+        render(job);
+        if (job.status === "done" || job.status === "failed") {
+          clearInterval(state.timer); state.timer = null;
+        }
+      } catch (error) {
+        els.statusLine.textContent = error.message;
+      }
+    }, 1200);
+  }
+
+  function render(job) {
+    els.jobTitle.textContent = job.title || job.filename;
+    els.barFill.style.width = `${Math.round(job.fraction * 100)}%`;
+    els.statusLine.textContent = job.error ? job.error : job.message;
+
+    const meta = [];
+    if (job.chapters) meta.push(`${job.chapters} chapters`);
+    if (job.source_chars) meta.push(`${job.source_chars.toLocaleString()} characters`);
+    if (job.source_language) meta.push(`${job.source_language} → ${job.target_language}`);
+    else meta.push(`into ${job.target_language}`);
+    if (job.pages) meta.push(`${job.pages} pages`);
+    meta.push(job.model);
+    els.jobMeta.innerHTML = meta.map((m) => `<span>${escapeHtml(m)}</span>`).join("");
+
+    els.downloads.innerHTML = (job.outputs || [])
+      .map((fmt) => {
+        const label = (FORMATS.find((f) => f[0] === fmt) || [fmt, fmt])[1];
+        const cls = fmt === "pdf" ? ' class="pdf"' : "";
+        return `<a${cls} href="/api/jobs/${job.id}/download/${fmt}">${escapeHtml(label)}</a>`;
+      })
+      .sort((a, b) => (a.includes("pdf") ? -1 : b.includes("pdf") ? 1 : 0))
+      .join("");
+
+    const notes = [];
+    if (job.error) notes.push(`<div class="note err">${escapeHtml(job.error)}</div>`);
+    (job.warnings || []).forEach((w) => notes.push(`<div class="note">${escapeHtml(w)}</div>`));
+    els.notes.innerHTML = notes.join("");
+  }
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  }
+
+  loadConfig().catch(() => showError("Could not reach the server."));
+})();
+</script>
+</body>
+</html>
